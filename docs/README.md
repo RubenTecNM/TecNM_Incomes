@@ -9,9 +9,13 @@ Bienvenido a la carpeta oficial de documentación técnica y académica (`/docs`
 
 1. **[Fundamentos de Gestión de Servicios de TI (IFE-1014)](./3.1_Fundamentos_Gestion_Servicios_TI.md)**
    - **3.1.1.** Modelado del Proyecto como Servicio de TI Institucional (ITIL v4 SVS y Valor Cuantificable).
-   - **3.1.2.** Catálogo de Servicios y Acuerdos de Nivel de Servicio (SLA: Disponibilidad 99%, Latencia ≤ 2s, RTO ≤ 2h, RPO ≤ 15m).
-   - **3.1.3.** Modelado BPM (Diagrama de Procesos BPMN, Roles, Compuertas de Decisión y Entrega de Valor).
+   - **3.1.2.** Catálogo de Servicios y Acuerdos de Nivel de Servicio (SLA: Disponibilidad ≥ 99%, Latencia ≤ 2s, RTO < 20m, RPO < 15m).
+   - **3.1.3.** Modelado BPM (Diagrama de Procesos BPMN con Pools, Lanes y Compuertas, Roles y Entrega de Valor).
    - **3.1.4.** Estrategia y Gestión del Servicio (Procedimiento de Incidentes P1-P4 y Plan de Gestión de Cambios Zero-Downtime).
+2. **[Plan de Continuidad y Recuperación ante Desastres - DRP (IFF-1026 / IFE-1014)](./DISASTER_RECOVERY.md)**
+   - Políticas de respaldo completo/incremental, bitácora activa `audit_logs` y procedimiento automatizado de restauración.
+3. **[Diagrama Entidad-Relación Completo (`cajadb`)](../DIAGRAMA_ER_COMPLETO.md)** y **[Diccionario de Datos Oficial](../DICCIONARIO_DE_DATOS_CAJA.md)**
+   - Especificación de las 16 tablas físicas (3FN), 29 índices, 5 triggers, 6 vistas analíticas (`vw_*`) y 15 vistas de compatibilidad.
 
 ---
 
