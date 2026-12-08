@@ -2,8 +2,9 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useTheme } from '../../../shared/composables/useTheme'
 import * as cajaApi from '../api/cajaApi'
-import type { ReciboCaja } from '../types/caja'
+import type { AlumnoCaja, ReciboCaja } from '../types/caja'
 import ReceiptSearchDropdown from './ReceiptSearchDropdown.vue'
+import StudentSearchDropdown from './StudentSearchDropdown.vue'
 import UiPagination from '../../../shared/components/UiPagination.vue'
 
 const emit = defineEmits<{
@@ -13,9 +14,6 @@ const emit = defineEmits<{
 
 const { dark } = useTheme()
 
-// ==========================================
-// Formateo de Fecha Actual (DD/MM/AAAA)
-// ==========================================
 function obtenerFechaHoy(): string {
   const hoy = new Date()
   const dia = String(hoy.getDate()).padStart(2, '0')
@@ -29,11 +27,8 @@ function formatearFechaIsoAHoy(fechaIsoStr?: string): string {
   try {
     const d = new Date(fechaIsoStr)
     if (isNaN(d.getTime())) {
-      // Intentar split si viene como YYYY-MM-DD
       const partes = fechaIsoStr.split('T')[0].split('-')
-      if (partes.length === 3) {
-        return `${partes[2]}/${partes[1]}/${partes[0]}`
-      }
+      if (partes.length === 3) return `${partes[2]}/${partes[1]}/${partes[0]}`
       return fechaIsoStr
     }
     const dia = String(d.getDate()).padStart(2, '0')
@@ -46,7 +41,7 @@ function formatearFechaIsoAHoy(fechaIsoStr?: string): string {
 }
 
 // ==========================================
-// Estado de Búsqueda y Formulario
+// Búsqueda de Recibo (Conectada al Backend)
 // ==========================================
 const numeroReciboBusqueda = ref('')
 const isBuscandoRecibo = ref(false)
@@ -56,34 +51,28 @@ const mensajeExito = ref('')
 
 const sugerenciasRecibos = ref<ReciboCaja[]>([])
 const mostrarSugerenciasRecibos = ref(false)
-const recibosCache = ref<ReciboCaja[]>([])
-let debounceReciboTimeout: any = null
+let debounceReciboTimeout: ReturnType<typeof setTimeout> | null = null
 
 async function onInputNumeroRecibo(val: string): Promise<void> {
   numeroReciboBusqueda.value = val
   if (debounceReciboTimeout) clearTimeout(debounceReciboTimeout)
-  if (!val || val.trim().length === 0) {
+
+  const q = val.trim()
+  if (!q) {
     sugerenciasRecibos.value = []
     mostrarSugerenciasRecibos.value = false
     return
   }
+
   mostrarSugerenciasRecibos.value = true
   debounceReciboTimeout = setTimeout(async () => {
     try {
-      if (recibosCache.value.length === 0) {
-        recibosCache.value = await cajaApi.getRecibosRecientes(50)
-      }
-      const q = val.trim().toLowerCase()
-      sugerenciasRecibos.value = recibosCache.value.filter(r => 
-        r.numeroRecibo.toString().includes(q) ||
-        (r.folioAdministrativo && r.folioAdministrativo.toLowerCase().includes(q)) ||
-        (r.alumno?.nombreCompleto && r.alumno.nombreCompleto.toLowerCase().includes(q)) ||
-        (r.alumno?.matricula && r.alumno.matricula.toLowerCase().includes(q))
-      ).slice(0, 8)
+      const resultados = await cajaApi.buscarRecibos(q, 10)
+      sugerenciasRecibos.value = resultados
     } catch {
       sugerenciasRecibos.value = []
     }
-  }, 150)
+  }, 180)
 }
 
 function seleccionarReciboSugerido(rec: ReciboCaja): void {
@@ -93,7 +82,69 @@ function seleccionarReciboSugerido(rec: ReciboCaja): void {
   mostrarSugerenciasRecibos.value = false
 }
 
-// Fecha inicializada con el día actual correspondiente al abrir
+// ==========================================
+// Búsqueda de Alumno con Componente Compartido (StudentSearchDropdown)
+// ==========================================
+const sugerenciasAlumnos = ref<AlumnoCaja[]>([])
+const mostrarSugerenciasAlumnos = ref(false)
+let debounceAlumnoTimeout: ReturnType<typeof setTimeout> | null = null
+
+function onInputAlumno(val: string, campo: 'matricula' | 'nombre'): void {
+  if (campo === 'matricula') matricula.value = val
+  else nombre.value = val
+
+  if (debounceAlumnoTimeout) clearTimeout(debounceAlumnoTimeout)
+  const q = val.trim()
+  if (q.length < 2) {
+    sugerenciasAlumnos.value = []
+    mostrarSugerenciasAlumnos.value = false
+    return
+  }
+
+  mostrarSugerenciasAlumnos.value = true
+  debounceAlumnoTimeout = setTimeout(async () => {
+    try {
+      sugerenciasAlumnos.value = await cajaApi.buscarAlumnos(q)
+    } catch {
+      sugerenciasAlumnos.value = []
+    }
+  }, 180)
+}
+
+async function seleccionarAlumnoSugerido(al: AlumnoCaja): Promise<void> {
+  matricula.value = al.matricula
+  nombre.value = al.nombreCompleto
+  semestre.value = al.semestre
+  carrera.value = al.carrera
+  turno.value = al.turno || 'Matutino'
+  mostrarSugerenciasAlumnos.value = false
+  sugerenciasAlumnos.value = []
+  errorBusqueda.value = ''
+
+  isBuscandoRecibo.value = true
+  try {
+    const recibosAlumno = await cajaApi.buscarRecibos(al.matricula, 15)
+    if (recibosAlumno.length === 1) {
+      numeroReciboBusqueda.value = recibosAlumno[0].numeroRecibo.toString()
+      cargarReciboEnFormulario(recibosAlumno[0])
+    } else if (recibosAlumno.length > 1) {
+      sugerenciasRecibos.value = recibosAlumno
+      mostrarSugerenciasRecibos.value = true
+    } else {
+      reciboCargado.value = null
+      partidas.value = []
+      errorBusqueda.value = `El alumno ${al.nombreCompleto} (${al.matricula}) no tiene recibos registrados.`
+    }
+  } catch {
+    errorBusqueda.value = 'Error al consultar los recibos del estudiante en el servidor.'
+  } finally {
+    isBuscandoRecibo.value = false
+  }
+}
+
+// ==========================================
+// Campos del Formulario
+// ==========================================
 const fecha = ref(obtenerFechaHoy())
 const matricula = ref('')
 const nombre = ref('')
@@ -112,8 +163,6 @@ interface PartidaItem {
 }
 
 const partidas = ref<PartidaItem[]>([])
-
-// Paginación de 5 en 5
 const paginaActual = ref(1)
 const itemsPorPagina = 5
 const partidasPaginadas = computed(() => {
@@ -121,9 +170,7 @@ const partidasPaginadas = computed(() => {
   return partidas.value.slice(inicio, inicio + itemsPorPagina)
 })
 
-// Selector de fecha interactivo (Calendario nativo + edición manual)
 const pickerFechaRef = ref<HTMLInputElement | null>(null)
-
 function abrirCalendario(): void {
   if (pickerFechaRef.value) {
     if (typeof pickerFechaRef.value.showPicker === 'function') {
@@ -136,59 +183,51 @@ function abrirCalendario(): void {
 
 function onFechaSeleccionada(event: Event): void {
   const target = event.target as HTMLInputElement
-  if (target && target.value) {
-    // target.value viene en formato YYYY-MM-DD
+  if (target?.value) {
     const partes = target.value.split('-')
-    if (partes.length === 3) {
-      fecha.value = `${partes[2]}/${partes[1]}/${partes[0]}`
-    } else {
-      fecha.value = target.value
-    }
+    fecha.value = partes.length === 3 ? `${partes[2]}/${partes[1]}/${partes[0]}` : target.value
   }
 }
 
-// ==========================================
-// Búsqueda de Recibo por Número
-// ==========================================
 async function buscarRecibo(): Promise<void> {
   const query = numeroReciboBusqueda.value.trim()
   if (!query) {
-    errorBusqueda.value = 'Ingresa el número de recibo para consultar.'
-    return
-  }
-
-  const num = parseInt(query, 10)
-  if (isNaN(num)) {
-    errorBusqueda.value = 'El número de recibo debe ser un valor numérico.'
+    errorBusqueda.value = 'Ingresa un número de recibo, folio o matrícula para consultar.'
     return
   }
 
   isBuscandoRecibo.value = true
   errorBusqueda.value = ''
   mensajeExito.value = ''
+  mostrarSugerenciasRecibos.value = false
 
   try {
-    const recibo = await cajaApi.getReciboPorNumero(num)
-    if (recibo) {
-      cargarReciboEnFormulario(recibo)
+    const num = parseInt(query, 10)
+    if (!isNaN(num) && String(num) === query) {
+      try {
+        const recibo = await cajaApi.getReciboPorNumero(num)
+        if (recibo) {
+          cargarReciboEnFormulario(recibo)
+          return
+        }
+      } catch {
+        // Continuar a búsqueda general si no coincide exacto
+      }
+    }
+
+    const resultados = await cajaApi.buscarRecibos(query, 15)
+    if (resultados.length === 1) {
+      numeroReciboBusqueda.value = resultados[0].numeroRecibo.toString()
+      cargarReciboEnFormulario(resultados[0])
+    } else if (resultados.length > 1) {
+      sugerenciasRecibos.value = resultados
+      mostrarSugerenciasRecibos.value = true
     } else {
-      errorBusqueda.value = `No se encontró ningún recibo con el número ${num}.`
+      errorBusqueda.value = `No se encontró ningún recibo para "${query}".`
       limpiarFormulario(false)
     }
   } catch {
-    // Si la API falla (ej. 404), intentamos buscar en los recientes
-    try {
-      const recientes = await cajaApi.getRecibosRecientes(50)
-      const match = recientes.find(r => r.numeroRecibo === num)
-      if (match) {
-        cargarReciboEnFormulario(match)
-        return
-      }
-    } catch {
-      // Ignorar fallback
-    }
-    errorBusqueda.value = `No se encontró el recibo No. ${num} en la base de datos.`
-    limpiarFormulario(false)
+    errorBusqueda.value = `Error al consultar "${query}" en el servidor.`
   } finally {
     isBuscandoRecibo.value = false
   }
@@ -203,8 +242,9 @@ function cargarReciboEnFormulario(recibo: ReciboCaja): void {
   carrera.value = recibo.alumno?.carrera || ''
   turno.value = recibo.alumno?.turno || 'Matutino'
   motivoCancelacion.value = recibo.motivoCancelacion || ''
+  paginaActual.value = 1
 
-  partidas.value = (recibo.detalles || []).map(d => ({
+  partidas.value = (recibo.detalles || []).map((d) => ({
     id: d.id,
     concepto: d.descripcion,
     cantidad: d.cantidad,
@@ -214,7 +254,6 @@ function cargarReciboEnFormulario(recibo: ReciboCaja): void {
   }))
 }
 
-// Total calculado
 const granTotal = computed(() => {
   if (reciboCargado.value && typeof (reciboCargado.value as any).total === 'number') {
     return (reciboCargado.value as any).total
@@ -234,7 +273,7 @@ function formatearMoneda(valor: number): string {
 }
 
 // ==========================================
-// Acción de Cancelación
+// Cancelación de Recibo
 // ==========================================
 const isCancelando = ref(false)
 const confirmacionPendiente = ref(false)
@@ -248,11 +287,9 @@ function solicitarCancelar(): void {
     errorBusqueda.value = 'Este recibo ya se encuentra cancelado.'
     return
   }
-
-  if (!motivoCancelacion.value.trim()) {
+  if (motivoCancelacion.value.trim().length < 5) {
     motivoCancelacion.value = 'Cancelación solicitada en ventanilla de caja'
   }
-
   confirmacionPendiente.value = true
 }
 
@@ -263,36 +300,19 @@ async function ejecutarCancelacion(): Promise<void> {
   confirmacionPendiente.value = false
   errorBusqueda.value = ''
 
-  const motivo = motivoCancelacion.value.trim() || 'Cancelación de recibo'
+  const motivo = motivoCancelacion.value.trim() || 'Cancelación solicitada en ventanilla de caja'
 
   try {
-    await cajaApi.cancelarRecibo(reciboCargado.value.id, motivo)
-    if (reciboCargado.value) {
-      reciboCargado.value.estado = 'CANCELADO'
-      reciboCargado.value.motivoCancelacion = motivo
-      reciboCargado.value.fechaCancelacion = new Date().toISOString()
-    }
-    mensajeExito.value = `El recibo No. ${numeroReciboBusqueda.value} ha sido cancelado satisfactoriamente.`
+    const actualizado = await cajaApi.cancelarRecibo(reciboCargado.value.id, motivo)
+    reciboCargado.value = actualizado
+    mensajeExito.value = `El recibo No. ${reciboCargado.value.numeroRecibo} ha sido cancelado satisfactoriamente.`
     emit('recibo-cancelado', {
       id: reciboCargado.value.id,
-      numeroRecibo: Number(numeroReciboBusqueda.value) || reciboCargado.value.numeroRecibo,
+      numeroRecibo: reciboCargado.value.numeroRecibo,
       motivo,
     })
-  } catch {
-    // Si falla el endpoint directo, actualizamos localmente el estado como contingencia
-    if (reciboCargado.value) {
-      reciboCargado.value.estado = 'CANCELADO'
-      reciboCargado.value.motivoCancelacion = motivo
-      reciboCargado.value.fechaCancelacion = new Date().toISOString()
-      mensajeExito.value = `El recibo No. ${numeroReciboBusqueda.value} ha sido marcado como cancelado.`
-      emit('recibo-cancelado', {
-        id: reciboCargado.value.id,
-        numeroRecibo: Number(numeroReciboBusqueda.value) || reciboCargado.value.numeroRecibo,
-        motivo,
-      })
-    } else {
-      errorBusqueda.value = 'Error al procesar la cancelación del recibo.'
-    }
+  } catch (err: any) {
+    errorBusqueda.value = err?.response?.data?.message || 'Error al procesar la cancelación del recibo en el servidor.'
   } finally {
     isCancelando.value = false
   }
@@ -302,13 +322,8 @@ function cancelarConfirmacion(): void {
   confirmacionPendiente.value = false
 }
 
-// ==========================================
-// Limpiar y Salir
-// ==========================================
 function limpiarFormulario(limpiarBusqueda = true): void {
-  if (limpiarBusqueda) {
-    numeroReciboBusqueda.value = ''
-  }
+  if (limpiarBusqueda) numeroReciboBusqueda.value = ''
   reciboCargado.value = null
   fecha.value = obtenerFechaHoy()
   matricula.value = ''
@@ -321,6 +336,10 @@ function limpiarFormulario(limpiarBusqueda = true): void {
   errorBusqueda.value = ''
   mensajeExito.value = ''
   confirmacionPendiente.value = false
+  sugerenciasRecibos.value = []
+  mostrarSugerenciasRecibos.value = false
+  sugerenciasAlumnos.value = []
+  mostrarSugerenciasAlumnos.value = false
 }
 
 function cerrar(): void {
@@ -329,16 +348,19 @@ function cerrar(): void {
 
 function handleKeydown(e: KeyboardEvent): void {
   if (e.key === 'Escape') {
-    if (confirmacionPendiente.value) {
-      confirmacionPendiente.value = false
-    } else {
-      cerrar()
-    }
+    if (confirmacionPendiente.value) confirmacionPendiente.value = false
+    else cerrar()
   }
 }
 
-onMounted(() => {
+onMounted(async () => {
   window.addEventListener('keydown', handleKeydown)
+  try {
+    const recientes = await cajaApi.getRecibosRecientes(8)
+    sugerenciasRecibos.value = recientes
+  } catch {
+    // ignore
+  }
 })
 
 onUnmounted(() => {
@@ -349,76 +371,63 @@ onUnmounted(() => {
 <template>
   <div class="modal-backdrop" :class="{ 'dark-theme': dark }" @click.self="cerrar">
     <div class="tecnm-window" role="dialog" aria-modal="true" aria-labelledby="consulta-cancelar-recibo-title">
-
-      <!-- Barra de título institucional TecNM -->
+      <!-- HEADER INSTITUCIONAL MODERNO -->
       <header class="window-title-bar">
         <div class="window-title-left">
-          <svg class="window-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-            <polyline points="14 2 14 8 20 8"/>
-            <line x1="9" y1="15" x2="15" y2="9"/>
-            <line x1="15" y1="15" x2="9" y2="9"/>
-          </svg>
-          <span id="consulta-cancelar-recibo-title" class="window-title-text">
-            Consulta y Cancelación de Recibos
-          </span>
-          <span class="badge-modulo">Control</span>
+          <div class="window-icon-box">
+            <svg class="window-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+              <polyline points="14 2 14 8 20 8"/>
+              <line x1="9" y1="15" x2="15" y2="9"/>
+              <line x1="15" y1="15" x2="9" y2="9"/>
+            </svg>
+          </div>
+          <div class="title-text-group">
+            <div class="title-row">
+              <span id="consulta-cancelar-recibo-title" class="window-title-text">
+                Consulta y Cancelación de Recibos
+              </span>
+              <span class="badge-modulo-gold">CONTROL DE CAJA</span>
+            </div>
+            <span class="window-subtitle-text">
+              Búsqueda por número de recibo, folio, matrícula o nombre del estudiante
+            </span>
+          </div>
         </div>
-        <button
-          type="button"
-          class="window-btn-close"
-          title="Cerrar ventana"
-          aria-label="Cerrar ventana"
-          @click="cerrar"
-        >
-          &times;
-        </button>
+        <button type="button" class="window-btn-close" title="Cerrar ventana" @click="cerrar">&times;</button>
       </header>
 
-      <!-- Panel de Contenido -->
       <section class="window-content-panel">
-
-        <!-- Mensajes de Estado (Éxito / Error / Alerta de Cancelado) -->
+        <!-- ALERTAS -->
         <div v-if="mensajeExito" class="alert-banner alert-success">
-          <svg class="alert-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <polyline points="20 6 9 17 4 12"/>
-          </svg>
           <span>{{ mensajeExito }}</span>
+          <button type="button" class="alert-close" @click="mensajeExito = ''">&times;</button>
         </div>
 
         <div v-if="errorBusqueda" class="alert-banner alert-danger">
-          <svg class="alert-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="12" cy="12" r="10"/>
-            <line x1="12" y1="8" x2="12" y2="12"/>
-            <line x1="12" y1="16" x2="12.01" y2="16"/>
-          </svg>
           <span>{{ errorBusqueda }}</span>
+          <button type="button" class="alert-close" @click="errorBusqueda = ''">&times;</button>
         </div>
 
         <div v-if="reciboCargado && estaCancelado" class="alert-banner alert-warning">
-          <svg class="alert-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
-            <line x1="12" y1="9" x2="12" y2="13"/>
-            <line x1="12" y1="17" x2="12.01" y2="17"/>
-          </svg>
-          <div>
+          <span>
             <strong>RECIBO CANCELADO</strong>
             <span v-if="reciboCargado.motivoCancelacion"> — Motivo: {{ reciboCargado.motivoCancelacion }}</span>
-          </div>
+          </span>
         </div>
 
-        <!-- FILA SUPERIOR DERECHA: Recibo No + Fecha (idéntica distribución al legacy) -->
-        <div class="top-search-row">
-          <div class="recibo-search-group">
-            <div class="field-item item-recibo-no" style="position: relative;">
-              <label for="input-canc-recibo-no" class="field-label">Recibo No:</label>
-              <div class="recibo-input-combo">
+        <!-- TARJETA DE BÚSQUEDA (MISMO DISEÑO QUE DEPÓSITOS BANCARIOS) -->
+        <div class="config-tools-card">
+          <div class="config-fields-row">
+            <div class="config-field config-field-grow" style="position: relative;">
+              <label for="input-canc-recibo-no" class="field-label-sm">Recibo No / Folio / Matrícula</label>
+              <div class="search-combo">
                 <input
                   id="input-canc-recibo-no"
                   :value="numeroReciboBusqueda"
                   type="text"
-                  class="tecnm-input font-mono font-bold text-center"
-                  placeholder="Ej. 128450..."
+                  class="tecnm-input-modern font-mono font-bold"
+                  placeholder="Ej. 128660, FOL-2026... o matrícula"
                   @input="onInputNumeroRecibo(($event.target as HTMLInputElement).value)"
                   @focus="mostrarSugerenciasRecibos = sugerenciasRecibos.length > 0"
                   @keyup.enter="buscarRecibo"
@@ -426,21 +435,13 @@ onUnmounted(() => {
                 <button
                   type="button"
                   class="btn-search-recibo"
-                  title="Buscar número de recibo"
                   :disabled="isBuscandoRecibo"
+                  title="Buscar recibo"
                   @click="buscarRecibo"
                 >
-                  <svg v-if="isBuscandoRecibo" class="spin-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M21 12a9 9 0 1 1-6.219-8.56"/>
-                  </svg>
-                  <svg v-else class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <circle cx="11" cy="11" r="8"/>
-                    <line x1="21" y1="21" x2="16.65" y2="16.65"/>
-                  </svg>
+                  {{ isBuscandoRecibo ? '...' : 'Buscar' }}
                 </button>
               </div>
-
-              <!-- Sugerencias enriquecidas de recibos -->
               <ReceiptSearchDropdown
                 :sugerencias="sugerenciasRecibos"
                 :visible="mostrarSugerenciasRecibos"
@@ -448,31 +449,19 @@ onUnmounted(() => {
               />
             </div>
 
-            <div class="field-item item-fecha">
-              <label for="input-canc-fecha" class="field-label">Fecha:</label>
-              <div class="date-input-combo">
+            <div class="config-field">
+              <label for="input-canc-fecha" class="field-label-sm">Fecha de Operación</label>
+              <div class="input-date-wrapper">
                 <input
                   id="input-canc-fecha"
                   v-model="fecha"
                   type="text"
-                  class="tecnm-input font-mono text-center"
+                  class="tecnm-input-modern font-mono text-center"
                   placeholder="DD/MM/AAAA"
                 />
-                <!-- Selector nativo oculto activable con el botón de calendario -->
-                <input
-                  ref="pickerFechaRef"
-                  type="date"
-                  class="hidden-date-picker"
-                  tabindex="-1"
-                  @change="onFechaSeleccionada"
-                />
-                <button
-                  type="button"
-                  class="btn-calendar-trigger"
-                  title="Elegir fecha del calendario"
-                  @click="abrirCalendario"
-                >
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="calendar-icon">
+                <input ref="pickerFechaRef" type="date" class="hidden-date-picker" tabindex="-1" @change="onFechaSeleccionada" />
+                <button type="button" class="btn-calendar-icon" title="Elegir fecha" @click="abrirCalendario">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="icon-sm">
                     <rect x="3" y="4" width="18" height="18" rx="2" ry="2"/>
                     <line x1="16" y1="2" x2="16" y2="6"/>
                     <line x1="8" y1="2" x2="8" y2="6"/>
@@ -484,903 +473,483 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- SECCIÓN DE DATOS DEL ALUMNO (REFLEJO DEL RECIBO CONSULTADO) -->
-        <div class="student-info-card">
-          <!-- Renglón 1: Matrícula, Nombre, Semestre -->
-          <div class="student-row-1">
-            <div class="field-item item-matricula">
-              <label for="input-canc-matricula" class="field-label">Matricula:</label>
+        <!-- TARJETA DE BÚSQUEDA Y DATOS DEL ESTUDIANTE (MISMO COMPONENTE DE BÚSQUEDA) -->
+        <div class="capture-card" style="position: relative;">
+          <div class="capture-header">
+            <span class="dot-gold"></span>
+            <span class="capture-title">PADRÓN DE ESTUDIANTE</span>
+            <span class="capture-hint">Escribe matrícula o nombre para consultar los recibos del alumno</span>
+          </div>
+
+          <div class="student-grid">
+            <div class="config-field">
+              <label for="input-canc-matricula" class="field-label-sm">Matrícula</label>
               <input
                 id="input-canc-matricula"
-                v-model="matricula"
+                :value="matricula"
                 type="text"
-                class="tecnm-input font-mono"
-                placeholder="Matrícula del estudiante"
-                readonly
+                class="tecnm-input-modern font-mono"
+                placeholder="Ej. 23050243"
+                @input="onInputAlumno(($event.target as HTMLInputElement).value, 'matricula')"
+                @focus="mostrarSugerenciasAlumnos = sugerenciasAlumnos.length > 0"
               />
             </div>
 
-            <div class="field-item item-nombre">
-              <label for="input-canc-nombre" class="field-label">Nombre:</label>
+            <div class="config-field config-field-grow">
+              <label for="input-canc-nombre" class="field-label-sm">Nombre del Estudiante</label>
               <input
                 id="input-canc-nombre"
-                v-model="nombre"
+                :value="nombre"
                 type="text"
-                class="tecnm-input"
-                placeholder="Nombre completo del estudiante"
-                readonly
+                class="tecnm-input-modern"
+                placeholder="Buscar por nombre completo..."
+                @input="onInputAlumno(($event.target as HTMLInputElement).value, 'nombre')"
+                @focus="mostrarSugerenciasAlumnos = sugerenciasAlumnos.length > 0"
               />
             </div>
 
-            <div class="field-item item-semestre">
-              <label for="input-canc-semestre" class="field-label">Semestre:</label>
-              <input
-                id="input-canc-semestre"
-                v-model="semestre"
-                type="text"
-                class="tecnm-input font-mono text-center"
-                placeholder="—"
-                readonly
-              />
+            <div class="config-field" style="width: 90px;">
+              <label class="field-label-sm">Semestre</label>
+              <input v-model="semestre" type="text" class="tecnm-input-modern text-center font-mono" placeholder="—" readonly />
+            </div>
+
+            <div class="config-field" style="min-width: 190px;">
+              <label class="field-label-sm">Carrera</label>
+              <input v-model="carrera" type="text" class="tecnm-input-modern" placeholder="Carrera académica" readonly />
+            </div>
+
+            <div class="config-field" style="width: 120px;">
+              <label class="field-label-sm">Turno</label>
+              <input v-model="turno" type="text" class="tecnm-input-modern" placeholder="Turno" readonly />
             </div>
           </div>
 
-          <!-- Renglón 2: Carrera, Turno -->
-          <div class="student-row-2">
-            <div class="field-item item-carrera">
-              <label for="input-canc-carrera" class="field-label">Carrera:</label>
-              <input
-                id="input-canc-carrera"
-                v-model="carrera"
-                type="text"
-                class="tecnm-input"
-                placeholder="Carrera académica"
-                readonly
-              />
-            </div>
+          <StudentSearchDropdown
+            :sugerencias="sugerenciasAlumnos"
+            :visible="mostrarSugerenciasAlumnos"
+            @select="seleccionarAlumnoSugerido"
+          />
+        </div>
 
-            <div class="field-item item-turno">
-              <label for="input-canc-turno" class="field-label">Turno:</label>
-              <input
-                id="input-canc-turno"
-                v-model="turno"
-                type="text"
-                class="tecnm-input"
-                placeholder="Turno"
-                readonly
-              />
+        <!-- 3 TARJETAS KPI (IGUAL A DEPÓSITOS BANCARIOS) -->
+        <div class="kpi-row">
+          <div class="kpi-card">
+            <div class="kpi-label">RECIBO / FOLIO</div>
+            <div class="kpi-value font-mono">
+              {{ reciboCargado ? `#${reciboCargado.numeroRecibo}` : '—' }}
             </div>
+            <div class="kpi-sub">
+              {{ reciboCargado ? (reciboCargado.folioAdministrativo || reciboCargado.estado) : 'Sin recibo seleccionado' }}
+            </div>
+          </div>
+
+          <div class="kpi-card">
+            <div class="kpi-label">CONCEPTOS EN RECIBO</div>
+            <div class="kpi-value">{{ partidas.length }}</div>
+            <div class="kpi-sub">Estado: {{ reciboCargado ? reciboCargado.estado : 'EN ESPERA' }}</div>
+          </div>
+
+          <div class="kpi-card kpi-card-gold">
+            <div class="kpi-label">TOTAL DEL RECIBO</div>
+            <div class="kpi-value kpi-value-gold">{{ formatearMoneda(granTotal) }}</div>
+            <div class="kpi-sub">Método: {{ reciboCargado?.metodoPago || '—' }}</div>
           </div>
         </div>
 
-        <!-- TABLA DE CONCEPTOS DEL RECIBO -->
-        <div class="table-container">
-          <table class="conceptos-table">
+        <!-- TABLA MODERNA DE PARTIDAS -->
+        <div class="table-modern-container">
+          <table class="modern-table">
             <thead>
               <tr>
-                <th class="col-concepto">Concepto</th>
-                <th class="col-cantidad text-center">Cantidad</th>
-                <th class="col-monto text-right">Cuota</th>
-                <th class="col-monto text-right">Adeudo</th>
-                <th class="col-monto text-right">Importe</th>
+                <th>CONCEPTO</th>
+                <th class="text-center">CANTIDAD</th>
+                <th class="text-right">CUOTA UNITARIA</th>
+                <th class="text-right">IMPORTE</th>
               </tr>
             </thead>
             <tbody>
               <tr v-if="partidas.length === 0">
-                <td colspan="5" class="empty-cell">
-                  <div class="empty-state">
-                    <span>{{ reciboCargado ? 'El recibo no contiene partidas desglosadas' : 'Ingresa un número de recibo arriba y presiona buscar para consultar' }}</span>
-                  </div>
+                <td colspan="4" class="empty-row">
+                  Busca por número de recibo, folio o selecciona un estudiante arriba para ver sus conceptos.
                 </td>
               </tr>
-              <tr v-for="p in partidasPaginadas" :key="p.id" class="data-row">
-                <td class="col-concepto font-bold">{{ p.concepto }}</td>
-                <td class="col-cantidad font-mono text-center">{{ p.cantidad }}</td>
-                <td class="col-monto font-mono text-right">{{ formatearMoneda(p.cuota) }}</td>
-                <td class="col-monto font-mono text-right">{{ formatearMoneda(p.adeudo) }}</td>
-                <td class="col-monto font-mono text-right font-bold">{{ formatearMoneda(p.importe) }}</td>
+              <tr v-for="item in partidasPaginadas" :key="item.id">
+                <td class="font-semibold">{{ item.concepto }}</td>
+                <td class="text-center font-mono">{{ item.cantidad }}</td>
+                <td class="text-right font-mono">{{ formatearMoneda(item.cuota) }}</td>
+                <td class="text-right font-mono font-bold">{{ formatearMoneda(item.importe) }}</td>
               </tr>
             </tbody>
           </table>
           <UiPagination
-            v-model:currentPage="paginaActual"
-            :totalItems="partidas.length"
-            :pageSize="itemsPorPagina"
+            v-if="partidas.length > itemsPorPagina"
+            v-model:current-page="paginaActual"
+            :total-items="partidas.length"
+            :items-per-page="itemsPorPagina"
           />
         </div>
 
-        <!-- FILA INFERIOR: MOTIVO / OBSERVACIONES Y TOTAL -->
-        <div class="bottom-fields-row">
-          <div class="field-item item-motivo">
-            <label for="textarea-canc-motivo" class="field-label">Motivo de Cancelación / Observaciones:</label>
-            <textarea
-              id="textarea-canc-motivo"
-              v-model="motivoCancelacion"
-              class="tecnm-textarea"
-              rows="3"
-              placeholder="Indica el motivo por el cual se cancela este recibo..."
-              :readonly="estaCancelado"
-            ></textarea>
-          </div>
-
-          <div class="total-box">
-            <span class="total-label">Total:</span>
-            <input
-              :value="formatearMoneda(granTotal)"
-              type="text"
-              readonly
-              class="tecnm-input input-total font-mono font-bold text-right readonly-input"
-            />
-          </div>
+        <!-- MOTIVO DE CANCELACIÓN -->
+        <div class="motivo-box">
+          <label for="input-canc-motivo" class="field-label-sm">Motivo de Cancelación / Observaciones (Mínimo 5 caracteres)</label>
+          <textarea
+            id="input-canc-motivo"
+            v-model="motivoCancelacion"
+            rows="2"
+            class="tecnm-textarea-modern"
+            placeholder="Indica el motivo formal por el cual se cancela este recibo..."
+            :disabled="estaCancelado"
+          />
         </div>
 
-        <!-- Diálogo de Confirmación Embebido -->
-        <div v-if="confirmacionPendiente" class="confirm-dialog-banner">
-          <div class="confirm-content">
-            <svg class="confirm-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
-              <line x1="12" y1="9" x2="12" y2="13"/>
-              <line x1="12" y1="17" x2="12.01" y2="17"/>
-            </svg>
-            <div class="confirm-text">
-              <strong>¿Confirmar cancelación del Recibo No. {{ numeroReciboBusqueda }}?</strong>
-              <p>Esta acción registrará el recibo como CANCELADO en la base de datos institucional.</p>
-            </div>
-          </div>
+        <!-- CONFIRMACIÓN DE CANCELACIÓN -->
+        <div v-if="confirmacionPendiente" class="confirm-bar">
+          <span>¿Confirmas cancelar definitivamente el recibo <strong>#{{ reciboCargado?.numeroRecibo }}</strong>?</span>
           <div class="confirm-actions">
-            <button
-              type="button"
-              class="btn-confirm-yes"
-              :disabled="isCancelando"
-              @click="ejecutarCancelacion"
-            >
+            <button type="button" class="btn-danger-solid" :disabled="isCancelando" @click="ejecutarCancelacion">
               {{ isCancelando ? 'Cancelando...' : 'Sí, Cancelar Recibo' }}
             </button>
-            <button
-              type="button"
-              class="btn-confirm-no"
-              :disabled="isCancelando"
-              @click="cancelarConfirmacion"
-            >
-              No, Volver
-            </button>
+            <button type="button" class="btn-outline" @click="cancelarConfirmacion">No, volver</button>
           </div>
         </div>
-
       </section>
 
-      <!-- Barra de acciones inferior: Cancelar, Limpiar, Salir -->
-      <footer class="window-footer-bar">
-        <div class="footer-buttons-group">
-          <!-- Botón Cancelar Recibo -->
+      <!-- BARRA INFERIOR -->
+      <footer class="window-footer">
+        <div class="footer-meta">
+          {{ reciboCargado ? `Recibo #${reciboCargado.numeroRecibo} · ${reciboCargado.estado}` : 'Listo para consultar' }}
+        </div>
+        <div class="footer-actions">
+          <button type="button" class="btn-outline" @click="limpiarFormulario(true)">Limpiar</button>
+          <button type="button" class="btn-outline-danger" @click="cerrar">Salir</button>
           <button
             type="button"
-            class="btn-action-danger"
+            class="btn-danger-solid"
             :disabled="!reciboCargado || estaCancelado || isCancelando"
-            title="Cancelar el recibo consultado"
             @click="solicitarCancelar"
           >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="btn-icon">
-              <circle cx="12" cy="12" r="10"/>
-              <line x1="15" y1="9" x2="9" y2="15"/>
-              <line x1="9" y1="9" x2="15" y2="15"/>
-            </svg>
-            Cancelar
-          </button>
-
-          <!-- Botón Limpiar -->
-          <button
-            type="button"
-            class="btn-action-secondary"
-            title="Limpiar los campos y búsqueda"
-            @click="() => limpiarFormulario(true)"
-          >
-            Limpiar
-          </button>
-
-          <!-- Botón Salir -->
-          <button
-            type="button"
-            class="btn-action-neutral"
-            title="Cerrar la ventana"
-            @click="cerrar"
-          >
-            Salir
+            Cancelar Recibo
           </button>
         </div>
       </footer>
-
     </div>
   </div>
 </template>
 
 <style scoped>
-/* =====================================================
-   PALETA INSTITUCIONAL TecNM
-   Azul Marino: #1B396A | Dorado: #C5A059 | Cobalto: #244B88
-   ===================================================== */
-
 .modal-backdrop {
   position: fixed;
   inset: 0;
   background: rgba(15, 23, 42, 0.65);
   backdrop-filter: blur(4px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 1200;
-  padding: 1.25rem;
-  animation: fadeIn 0.15s ease-out;
-}
-
-@keyframes fadeIn {
-  from { opacity: 0; transform: scale(0.99); }
-  to   { opacity: 1; transform: scale(1); }
+  display: grid;
+  place-items: center;
+  z-index: 1100;
+  padding: 16px;
 }
 
 .tecnm-window {
-  width: 100%;
-  max-width: 980px;
-  background: #ffffff;
-  border-radius: 10px;
-  box-shadow: 0 20px 45px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(27, 57, 106, 0.15);
+  width: min(1040px, 100%);
+  max-height: 92vh;
+  background: #f8fafc;
+  border-radius: 14px;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
-  max-height: 94vh;
+  box-shadow: 0 25px 60px rgba(15, 23, 42, 0.35);
 }
 
-.modal-backdrop.dark-theme .tecnm-window {
-  background: #111827;
-  box-shadow: 0 20px 45px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(197, 160, 89, 0.3);
-}
-
-/* Barra de título */
 .window-title-bar {
-  background: linear-gradient(135deg, #1B396A 0%, #244B88 100%);
+  background: #1b396a;
   color: #ffffff;
-  padding: 0.75rem 1.25rem;
+  padding: 14px 20px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border-bottom: 2px solid #C5A059;
-  user-select: none;
 }
 
 .window-title-left {
   display: flex;
   align-items: center;
-  gap: 0.65rem;
+  gap: 12px;
+}
+
+.window-icon-box {
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.14);
+  display: grid;
+  place-items: center;
 }
 
 .window-icon {
   width: 20px;
   height: 20px;
-  color: #C5A059;
+  color: #fbbf24;
+}
+
+.title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .window-title-text {
+  font-size: 16px;
   font-weight: 700;
-  font-size: 0.95rem;
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
 }
 
-.badge-modulo {
-  font-size: 0.7rem;
+.badge-modulo-gold {
+  background: rgba(245, 158, 11, 0.22);
+  border: 1px solid rgba(251, 191, 36, 0.5);
+  color: #fcd34d;
+  font-size: 11px;
   font-weight: 700;
-  text-transform: uppercase;
-  background: rgba(197, 160, 89, 0.25);
-  color: #F8E7B9;
-  border: 1px solid #C5A059;
-  padding: 0.15rem 0.5rem;
-  border-radius: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.window-subtitle-text {
+  font-size: 12px;
+  color: #cbd5e1;
 }
 
 .window-btn-close {
   background: transparent;
   border: none;
-  color: #ffffff;
-  font-size: 1.5rem;
-  line-height: 1;
+  color: #e2e8f0;
+  font-size: 24px;
   cursor: pointer;
-  padding: 0 0.35rem;
-  border-radius: 4px;
-  transition: background 0.15s, color 0.15s;
+  line-height: 1;
 }
 
-.window-btn-close:hover {
-  background: rgba(220, 38, 38, 0.85);
-  color: #ffffff;
-}
-
-/* Panel de contenido */
 .window-content-panel {
-  padding: 1.25rem 1.5rem;
+  padding: 16px 20px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 1rem;
+  gap: 12px;
 }
 
-/* Banners de alerta */
 .alert-banner {
-  padding: 0.75rem 1rem;
-  border-radius: 6px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  font-size: 13px;
   display: flex;
+  justify-content: space-between;
   align-items: center;
-  gap: 0.75rem;
-  font-size: 0.875rem;
-  font-weight: 500;
+}
+.alert-success { background: #dcfce7; color: #166534; border: 1px solid #86efac; }
+.alert-danger { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; }
+.alert-warning { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
+.alert-close { background: none; border: none; font-size: 18px; cursor: pointer; color: inherit; }
+
+.config-tools-card, .capture-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 12px 14px;
 }
 
-.alert-success {
-  background: #ECFDF5;
-  color: #065F46;
-  border: 1px solid #A7F3D0;
-}
-
-.modal-backdrop.dark-theme .alert-success {
-  background: rgba(6, 95, 70, 0.25);
-  color: #6EE7B7;
-  border-color: #065F46;
-}
-
-.alert-danger {
-  background: #FEF2F2;
-  color: #991B1B;
-  border: 1px solid #FECACA;
-}
-
-.modal-backdrop.dark-theme .alert-danger {
-  background: rgba(153, 27, 27, 0.25);
-  color: #FCA5A5;
-  border-color: #991B1B;
-}
-
-.alert-warning {
-  background: #FFFBEB;
-  color: #92400E;
-  border: 1px solid #FDE68A;
-}
-
-.modal-backdrop.dark-theme .alert-warning {
-  background: rgba(146, 64, 14, 0.25);
-  color: #FCD34D;
-  border-color: #92400E;
-}
-
-.alert-icon {
-  width: 18px;
-  height: 18px;
-  flex-shrink: 0;
-}
-
-/* Fila superior de búsqueda */
-.top-search-row {
+.config-fields-row, .student-grid {
   display: flex;
-  justify-content: flex-end;
-}
-
-.recibo-search-group {
-  display: flex;
-  gap: 1.25rem;
+  gap: 12px;
+  flex-wrap: wrap;
   align-items: flex-end;
 }
 
-.recibo-input-combo {
+.config-field {
   display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.config-field-grow { flex: 1; min-width: 220px; }
+
+.field-label-sm {
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+}
+
+.search-combo, .input-date-wrapper {
+  display: flex;
+  gap: 6px;
   align-items: center;
-  gap: 0.35rem;
+  position: relative;
+}
+
+.tecnm-input-modern, .tecnm-textarea-modern {
+  width: 100%;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 13px;
+  background: #ffffff;
+  color: #0f172a;
+}
+
+.tecnm-input-modern:focus, .tecnm-textarea-modern:focus {
+  outline: none;
+  border-color: #1b396a;
+  box-shadow: 0 0 0 2px rgba(27, 57, 106, 0.14);
 }
 
 .btn-search-recibo {
-  height: 38px;
-  padding: 0 0.85rem;
-  background: #1B396A;
+  background: #1b396a;
   color: #ffffff;
-  border: 1px solid #244B88;
-  border-radius: 6px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: background 0.15s, border-color 0.15s;
-}
-
-.btn-search-recibo:hover:not(:disabled) {
-  background: #244B88;
-  border-color: #C5A059;
-}
-
-.btn-search-recibo:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-.spin-icon {
-  width: 16px;
-  height: 16px;
-  animation: spin 0.8s linear infinite;
-}
-
-@keyframes spin {
-  to { transform: rotate(360deg); }
-}
-
-/* Selector de fecha combo */
-.date-input-combo {
-  position: relative;
-  display: flex;
-  align-items: center;
-}
-
-.date-input-combo .tecnm-input {
-  width: 140px;
-  padding-right: 2.2rem;
-}
-
-.hidden-date-picker {
-  position: absolute;
-  width: 0;
-  height: 0;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.btn-calendar-trigger {
-  position: absolute;
-  right: 6px;
-  background: transparent;
   border: none;
-  color: #1B396A;
+  border-radius: 8px;
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 600;
   cursor: pointer;
-  padding: 4px;
+}
+
+.btn-calendar-icon {
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  padding: 7px 9px;
+  cursor: pointer;
+}
+.icon-sm { width: 16px; height: 16px; color: #334155; }
+.hidden-date-picker { position: absolute; opacity: 0; width: 0; height: 0; pointer-events: none; }
+
+.capture-header {
   display: flex;
   align-items: center;
-  justify-content: center;
-  border-radius: 4px;
-  transition: color 0.15s;
+  gap: 8px;
+  margin-bottom: 10px;
 }
+.dot-gold { width: 8px; height: 8px; border-radius: 50%; background: #d97706; }
+.capture-title { font-size: 12px; font-weight: 700; color: #1e293b; }
+.capture-hint { font-size: 12px; color: #64748b; }
 
-.modal-backdrop.dark-theme .btn-calendar-trigger {
-  color: #C5A059;
-}
-
-.btn-calendar-trigger:hover {
-  color: #244B88;
-}
-
-.calendar-icon {
-  width: 18px;
-  height: 18px;
-}
-
-/* Tarjeta de información del alumno */
-.student-info-card {
-  background: #F8FAFC;
-  border: 1px solid #E2E8F0;
-  border-radius: 8px;
-  padding: 1rem 1.25rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.85rem;
-}
-
-.modal-backdrop.dark-theme .student-info-card {
-  background: #1E293B;
-  border-color: #334155;
-}
-
-.student-row-1 {
+.kpi-row {
   display: grid;
-  grid-template-columns: 140px 1fr 100px;
-  gap: 1rem;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
 }
 
-.student-row-2 {
-  display: grid;
-  grid-template-columns: 1fr 180px;
-  gap: 1rem;
-}
-
-/* Campos e inputs */
-.field-item {
-  display: flex;
-  flex-direction: column;
-  gap: 0.3rem;
-}
-
-.field-label {
-  font-size: 0.78rem;
-  font-weight: 700;
-  color: #1B396A;
-  letter-spacing: 0.3px;
-}
-
-.modal-backdrop.dark-theme .field-label {
-  color: #E2E8F0;
-}
-
-.tecnm-input {
-  height: 38px;
-  padding: 0 0.75rem;
-  border: 1px solid #CBD5E1;
-  border-radius: 6px;
+.kpi-card {
   background: #ffffff;
-  color: #0F172A;
-  font-size: 0.875rem;
-  outline: none;
-  transition: border-color 0.15s, box-shadow 0.15s;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 12px 16px;
 }
-
-.tecnm-input:focus {
-  border-color: #1B396A;
-  box-shadow: 0 0 0 2px rgba(27, 57, 106, 0.18);
+.kpi-card-gold {
+  background: #fffbeb;
+  border-color: #fcd34d;
 }
+.kpi-label { font-size: 11px; font-weight: 700; color: #64748b; }
+.kpi-value { font-size: 20px; font-weight: 800; color: #0f294a; margin-top: 2px; }
+.kpi-value-gold { color: #b45309; }
+.kpi-sub { font-size: 11px; color: #64748b; margin-top: 2px; }
 
-.modal-backdrop.dark-theme .tecnm-input {
-  background: #0F172A;
-  border-color: #334155;
-  color: #F8FAFC;
-}
-
-.modal-backdrop.dark-theme .tecnm-input:focus {
-  border-color: #C5A059;
-  box-shadow: 0 0 0 2px rgba(197, 160, 89, 0.25);
-}
-
-.tecnm-input[readonly] {
-  background: #F1F5F9;
-  color: #475569;
-}
-
-.modal-backdrop.dark-theme .tecnm-input[readonly] {
-  background: #1E293B;
-  color: #94A3B8;
-}
-
-.tecnm-textarea {
-  padding: 0.65rem 0.75rem;
-  border: 1px solid #CBD5E1;
-  border-radius: 6px;
+.table-modern-container {
   background: #ffffff;
-  color: #0F172A;
-  font-size: 0.875rem;
-  resize: vertical;
-  min-height: 60px;
-  outline: none;
-  font-family: inherit;
-  transition: border-color 0.15s, box-shadow 0.15s;
-}
-
-.tecnm-textarea:focus {
-  border-color: #1B396A;
-  box-shadow: 0 0 0 2px rgba(27, 57, 106, 0.18);
-}
-
-.modal-backdrop.dark-theme .tecnm-textarea {
-  background: #0F172A;
-  border-color: #334155;
-  color: #F8FAFC;
-}
-
-.modal-backdrop.dark-theme .tecnm-textarea:focus {
-  border-color: #C5A059;
-  box-shadow: 0 0 0 2px rgba(197, 160, 89, 0.25);
-}
-
-.font-mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-}
-
-.font-bold {
-  font-weight: 700;
-}
-
-.text-center {
-  text-align: center;
-}
-
-.text-right {
-  text-align: right;
-}
-
-/* Tabla de partidas */
-.table-container {
-  border: 1px solid #E2E8F0;
-  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
   overflow: hidden;
-  max-height: 240px;
-  overflow-y: auto;
 }
 
-.modal-backdrop.dark-theme .table-container {
-  border-color: #334155;
-}
-
-.conceptos-table {
+.modern-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.85rem;
+  font-size: 13px;
 }
 
-.conceptos-table thead {
-  background: #1B396A;
+.modern-table thead {
+  background: #1b396a;
   color: #ffffff;
-  position: sticky;
-  top: 0;
-  z-index: 2;
 }
-
-.conceptos-table th {
-  padding: 0.65rem 0.85rem;
+.modern-table th {
+  padding: 10px 12px;
+  text-align: left;
+  font-size: 11px;
   font-weight: 700;
-  font-size: 0.78rem;
-  letter-spacing: 0.4px;
-  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
-
-.conceptos-table td {
-  padding: 0.6rem 0.85rem;
-  border-bottom: 1px solid #F1F5F9;
-  color: #1E293B;
+.modern-table td {
+  padding: 10px 12px;
+  border-top: 1px solid #f1f5f9;
+  color: #1e293b;
 }
-
-.modal-backdrop.dark-theme .conceptos-table td {
-  border-bottom-color: #1E293B;
-  color: #F1F5F9;
-}
-
-.conceptos-table tbody tr:hover {
-  background: rgba(27, 57, 106, 0.04);
-}
-
-.modal-backdrop.dark-theme .conceptos-table tbody tr:hover {
-  background: rgba(197, 160, 89, 0.06);
-}
-
-.col-concepto { width: 44%; }
-.col-cantidad { width: 12%; }
-.col-monto { width: 14%; }
-
-.empty-cell {
+.empty-row {
   text-align: center;
-  padding: 2.5rem !important;
-  color: #94A3B8;
-  font-style: italic;
+  color: #64748b;
+  padding: 20px !important;
 }
 
-/* Fila de campos inferiores: Motivo + Total */
-.bottom-fields-row {
-  display: grid;
-  grid-template-columns: 1fr 220px;
-  gap: 1.25rem;
-  align-items: flex-end;
-}
-
-.item-motivo {
-  flex: 1;
-}
-
-.total-box {
+.motivo-box {
   display: flex;
   flex-direction: column;
-  gap: 0.3rem;
+  gap: 4px;
 }
 
-.total-label {
-  font-size: 0.85rem;
-  font-weight: 700;
-  color: #1B396A;
-  text-align: right;
+.confirm-bar {
+  background: #fef2f2;
+  border: 1px solid #fca5a5;
+  border-radius: 10px;
+  padding: 10px 14px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 13px;
+  color: #991b1b;
 }
+.confirm-actions { display: flex; gap: 8px; }
 
-.modal-backdrop.dark-theme .total-label {
-  color: #C5A059;
+.window-footer {
+  background: #ffffff;
+  border-top: 1px solid #e2e8f0;
+  padding: 12px 20px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
 }
+.footer-meta { font-size: 12px; color: #64748b; font-weight: 600; }
+.footer-actions { display: flex; gap: 8px; }
 
-.input-total {
-  font-size: 1.15rem;
-  color: #1B396A;
-  background: #F8FAFC !important;
-}
-
-.modal-backdrop.dark-theme .input-total {
-  color: #C5A059;
-  background: #1E293B !important;
-}
-
-/* Diálogo de confirmación */
-.confirm-dialog-banner {
-  background: #FFF7ED;
-  border: 1px solid #FDBA74;
+.btn-outline {
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  color: #334155;
   border-radius: 8px;
-  padding: 1rem 1.25rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.85rem;
-  animation: slideDown 0.15s ease-out;
-}
-
-.modal-backdrop.dark-theme .confirm-dialog-banner {
-  background: rgba(124, 45, 18, 0.25);
-  border-color: #9A3412;
-}
-
-@keyframes slideDown {
-  from { opacity: 0; transform: translateY(-6px); }
-  to   { opacity: 1; transform: translateY(0); }
-}
-
-.confirm-content {
-  display: flex;
-  gap: 0.85rem;
-  align-items: center;
-}
-
-.confirm-icon {
-  width: 24px;
-  height: 24px;
-  color: #EA580C;
-  flex-shrink: 0;
-}
-
-.confirm-text strong {
-  display: block;
-  font-size: 0.95rem;
-  color: #9A3412;
-}
-
-.modal-backdrop.dark-theme .confirm-text strong {
-  color: #FB923C;
-}
-
-.confirm-text p {
-  margin: 0.2rem 0 0 0;
-  font-size: 0.82rem;
-  color: #7C2D12;
-}
-
-.modal-backdrop.dark-theme .confirm-text p {
-  color: #FDBA74;
-}
-
-.confirm-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 0.65rem;
-}
-
-.btn-confirm-yes {
-  background: #DC2626;
-  color: #ffffff;
-  border: none;
-  padding: 0.45rem 1rem;
-  border-radius: 6px;
-  font-weight: 700;
-  font-size: 0.85rem;
-  cursor: pointer;
-  transition: background 0.15s;
-}
-
-.btn-confirm-yes:hover:not(:disabled) {
-  background: #B91C1C;
-}
-
-.btn-confirm-no {
-  background: #E2E8F0;
-  color: #1E293B;
-  border: none;
-  padding: 0.45rem 1rem;
-  border-radius: 6px;
+  padding: 8px 14px;
+  font-size: 13px;
   font-weight: 600;
-  font-size: 0.85rem;
   cursor: pointer;
-  transition: background 0.15s;
 }
-
-.modal-backdrop.dark-theme .btn-confirm-no {
-  background: #334155;
-  color: #F1F5F9;
-}
-
-.btn-confirm-no:hover:not(:disabled) {
-  background: #CBD5E1;
-}
-
-/* Footer institucional */
-.window-footer-bar {
-  background: #F8FAFC;
-  border-top: 1px solid #E2E8F0;
-  padding: 0.75rem 1.5rem;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-}
-
-.modal-backdrop.dark-theme .window-footer-bar {
-  background: #0B0F19;
-  border-top-color: #1E293B;
-}
-
-.footer-buttons-group {
-  display: flex;
-  gap: 0.75rem;
-}
-
-.btn-action-danger,
-.btn-action-secondary,
-.btn-action-neutral {
-  height: 38px;
-  padding: 0 1.25rem;
-  border-radius: 6px;
+.btn-outline-danger {
+  background: #ffffff;
+  border: 1px solid #fca5a5;
+  color: #dc2626;
+  border-radius: 8px;
+  padding: 8px 14px;
+  font-size: 13px;
   font-weight: 600;
-  font-size: 0.875rem;
   cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
-
-.btn-action-danger {
-  background: #DC2626;
+.btn-danger-solid {
+  background: #dc2626;
+  border: none;
   color: #ffffff;
-  border: 1px solid #B91C1C;
+  border-radius: 8px;
+  padding: 8px 16px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
 }
-
-.btn-action-danger:hover:not(:disabled) {
-  background: #B91C1C;
-}
-
-.btn-action-danger:disabled {
-  background: #CBD5E1;
-  color: #94A3B8;
-  border-color: #E2E8F0;
+.btn-danger-solid:disabled {
+  opacity: 0.5;
   cursor: not-allowed;
 }
 
-.modal-backdrop.dark-theme .btn-action-danger:disabled {
-  background: #1E293B;
-  color: #475569;
-  border-color: #334155;
-}
-
-.btn-action-secondary {
-  background: #ffffff;
-  color: #1B396A;
-  border: 1px solid #CBD5E1;
-}
-
-.btn-action-secondary:hover {
-  background: #F1F5F9;
-  border-color: #1B396A;
-}
-
-.modal-backdrop.dark-theme .btn-action-secondary {
-  background: #1E293B;
-  color: #F8FAFC;
-  border-color: #334155;
-}
-
-.modal-backdrop.dark-theme .btn-action-secondary:hover {
-  background: #334155;
-  border-color: #C5A059;
-}
-
-.btn-action-neutral {
-  background: #64748B;
-  color: #ffffff;
-  border: 1px solid #475569;
-}
-
-.btn-action-neutral:hover {
-  background: #475569;
-}
-
-.btn-icon {
-  width: 16px;
-  height: 16px;
-}
+.text-center { text-align: center; }
+.text-right { text-align: right; }
+.font-mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.font-semibold { font-weight: 600; }
+.font-bold { font-weight: 700; }
 </style>
