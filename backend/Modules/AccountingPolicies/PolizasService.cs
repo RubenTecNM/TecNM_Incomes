@@ -159,13 +159,13 @@ public sealed class PolizasService(
 
             if (!string.IsNullOrWhiteSpace(startDateStr) && DateOnly.TryParse(startDateStr, out var parsedStart))
             {
-                var startOffset = new DateTimeOffset(parsedStart.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
+                var startOffset = new DateTimeOffset(parsedStart.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(-6));
                 query = query.Where(r => r.FechaOperacion >= startOffset);
             }
 
             if (!string.IsNullOrWhiteSpace(endDateStr) && DateOnly.TryParse(endDateStr, out var parsedEnd))
             {
-                var endOffset = new DateTimeOffset(parsedEnd.ToDateTime(TimeOnly.MaxValue), TimeSpan.Zero);
+                var endOffset = new DateTimeOffset(parsedEnd.ToDateTime(TimeOnly.MaxValue), TimeSpan.FromHours(-6));
                 query = query.Where(r => r.FechaOperacion <= endOffset);
             }
 

@@ -394,9 +394,12 @@ function formatearFechaIso(iso?: string): string {
   }
 }
 
-async function cargarDatos(): Promise<void> {
+async function cargarDatos(inicio?: string, fin?: string): Promise<void> {
   try {
-    const raw = await cajaApi.getReporteDetallado()
+    const raw = await cajaApi.getReporteDetallado({
+      inicio: inicio || undefined,
+      fin: fin || undefined,
+    })
     if (raw && raw.length > 0) {
       const listaApi = raw.map((item: ReporteDetalladoItem): MovimientoIngresoItem => {
         const metodo = (item.metodoPago || '').toUpperCase()
@@ -438,10 +441,13 @@ async function cargarDatos(): Promise<void> {
   }
 }
 
-function buscar(): void {
+async function buscar(): Promise<void> {
   paginaActual.value = 1
   isBuscando.value = true
   busquedaRealizada.value = true
+  if (fechaInicio.value || fechaFin.value) {
+    await cargarDatos(fechaInicio.value, fechaFin.value)
+  }
 
   let lista = [...todosMovimientos.value]
 

@@ -443,7 +443,7 @@ public sealed class AlumnosService(
             Estatus: student.Estatus,
             NumeroFicha: student.NumeroFicha,
             TieneBeca: student.TieneBeca,
-            PorcentajeBeca: student.PorcentajeBeca,
+            PorcentajeBeca: Math.Round(student.PorcentajeBeca, 0, MidpointRounding.AwayFromZero),
             FechaRegistro: student.CreatedAt,
             MatriculaPrevia: previousMatricula,
             CuentaA: student.CuentaA,

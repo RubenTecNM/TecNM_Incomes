@@ -312,6 +312,8 @@ onMounted(async () => {
       { id: 4, codigo: '2024-2', descripcion: '2024-2 (Ago-Dic 2024)' },
     ]
   }
+
+  await buscar()
 })
 
 onUnmounted(() => {
