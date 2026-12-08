@@ -213,6 +213,26 @@ CREATE TABLE cashier_sessions (
 CREATE INDEX idx_sessions_cashier ON cashier_sessions(cashier_username);
 CREATE INDEX idx_sessions_status ON cashier_sessions(status);
 
+-- 9b. Cash Closings Audit Table (Cierres de Caja por Día / Turno)
+CREATE TABLE IF NOT EXISTS cierres_caja (
+    id                        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    session_id                UUID,
+    cajero_usuario            VARCHAR(100) NOT NULL,
+    cajero_nombre             VARCHAR(160) NOT NULL,
+    fecha_corte               DATE NOT NULL,
+    hora_corte                TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    total_recibos_registrados INT NOT NULL DEFAULT 0,
+    total_recibos_cancelados  INT NOT NULL DEFAULT 0,
+    monto_efectivo            NUMERIC(12, 4) NOT NULL DEFAULT 0.00,
+    monto_banco               NUMERIC(12, 4) NOT NULL DEFAULT 0.00,
+    monto_total_corte         NUMERIC(12, 4) NOT NULL DEFAULT 0.00,
+    monto_cancelado           NUMERIC(12, 4) NOT NULL DEFAULT 0.00,
+    detalle_conceptos         TEXT,
+    recibos_incluidos         TEXT,
+    observaciones             TEXT,
+    created_at                TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- 10. Receipt Folios
 CREATE TABLE receipt_folios (
     folio_number    BIGINT PRIMARY KEY,

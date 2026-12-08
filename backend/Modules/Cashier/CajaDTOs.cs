@@ -223,3 +223,44 @@ public sealed record ReporteVeranoResumenDTO(
     int TotalRegistros,
     decimal TotalRecaudado,
     List<ReporteVeranoItemDTO> Registros);
+
+// =============================================================================
+// 8. Cash Closing (Cierre de Caja por Sesión / Turno)
+// =============================================================================
+
+public sealed record CierreConceptoResumenDTO(
+    string Concepto,
+    int Cantidad,
+    decimal TotalRecaudado);
+
+public sealed record CierreReciboItemDTO(
+    Guid Id,
+    long NumeroRecibo,
+    string FolioAdministrativo,
+    DateTimeOffset FechaOperacion,
+    string AlumnoMatricula,
+    string AlumnoNombre,
+    string MetodoPago,
+    decimal Total,
+    string Estado);
+
+public sealed record CierreCajaResponseDTO(
+    Guid SessionId,
+    string CajeroUsuario,
+    string CajeroNombre,
+    DateTimeOffset FechaApertura,
+    DateTimeOffset? FechaCierre,
+    string EstadoSesion,
+    int TotalRegistrados,
+    int TotalCancelados,
+    int TotalPrevios,
+    decimal MontoRegistradoEfectivo,
+    decimal MontoRegistradoBanco,
+    decimal TotalCorte,
+    decimal MontoCancelado,
+    List<CierreConceptoResumenDTO> Conceptos,
+    List<CierreReciboItemDTO> Recibos);
+
+public sealed record RealizarCierreCajaRequest(
+    decimal? MontoContado = null,
+    string? Observaciones = null);

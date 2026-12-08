@@ -68,7 +68,7 @@ function adaptReciboResponse(item: BackendReciboResponse): ReciboCaja {
       turno: (item.turno as any) || (item.alumnoTurno as any) || 'Matutino',
       estatus: 'Inscrito',
       tieneBeca: item.descuentoTotal > 0,
-      porcentajeBeca: item.subtotal > 0 ? (item.descuentoTotal / item.subtotal) * 100 : 0,
+      porcentajeBeca: item.subtotal > 0 ? Math.round((item.descuentoTotal / item.subtotal) * 100) : 0,
     },
     detalles: item.detalles.map(d => ({
       id: d.id,
@@ -314,6 +314,20 @@ export async function getRecibosRecientes(limite = 15): Promise<ReciboCaja[]> {
   return data.map(adaptReciboResponse)
 }
 
+export async function getTotalRecibosEmitidos(): Promise<number> {
+  const { data } = await http.get<{ totalCount?: number }>('/caja/recibos', {
+    params: { page: 1, pageSize: 1 },
+  })
+  return data.totalCount ?? 0
+}
+
+export async function buscarRecibos(search: string, pageSize = 15): Promise<ReciboCaja[]> {
+  const { data } = await http.get<{ items: BackendReciboResponse[] }>('/caja/recibos', {
+    params: { search: search.trim(), pageSize },
+  })
+  return (data.items ?? []).map(adaptReciboResponse)
+}
+
 export async function getReciboPorNumero(numero: number): Promise<ReciboCaja> {
   const { data } = await http.get<BackendReciboResponse>(`/caja/recibos/${numero}`)
   return adaptReciboResponse(data)
@@ -341,8 +355,62 @@ export async function getCorteCaja(fecha?: string): Promise<ResumenCajaTurno> {
   return data
 }
 
-export async function getReporteDetallado(): Promise<ReporteDetalladoItem[]> {
-  const { data } = await http.get<ReporteDetalladoItem[]>('/caja/reportes/detallado')
+export interface CierreConceptoResumen {
+  concepto: string
+  cantidad: number
+  totalRecaudado: number
+}
+
+export interface CierreReciboItem {
+  id: string
+  numeroRecibo: number
+  folioAdministrativo: string
+  fechaOperacion: string
+  alumnoMatricula: string
+  alumnoNombre: string
+  metodoPago: string
+  total: number
+  estado: string
+}
+
+export interface CierreCajaResumen {
+  sessionId: string
+  cajeroUsuario: string
+  cajeroNombre: string
+  fechaApertura: string
+  fechaCierre?: string | null
+  estadoSesion: string
+  totalRegistrados: number
+  totalCancelados: number
+  totalPrevios: number
+  montoRegistradoEfectivo: number
+  montoRegistradoBanco: number
+  totalCorte: number
+  montoCancelado: number
+  conceptos: CierreConceptoResumen[]
+  recibos: CierreReciboItem[]
+}
+
+export async function getCierreActual(): Promise<CierreCajaResumen> {
+  const { data } = await http.get<CierreCajaResumen>('/caja/cierre/actual')
+  return data
+}
+
+export async function realizarCierreCaja(payload?: {
+  montoContado?: number
+  observaciones?: string
+}): Promise<CierreCajaResumen> {
+  const { data } = await http.post<CierreCajaResumen>('/caja/cierre', payload ?? {})
+  return data
+}
+
+export async function getReporteDetallado(params?: {
+  inicio?: string
+  fin?: string
+  metodoPago?: string
+  q?: string
+}): Promise<ReporteDetalladoItem[]> {
+  const { data } = await http.get<ReporteDetalladoItem[]>('/caja/reportes/detallado', { params })
   return data
 }
 

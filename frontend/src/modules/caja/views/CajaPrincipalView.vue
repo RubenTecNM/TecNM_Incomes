@@ -33,8 +33,10 @@ import ModalReporteDeudoresInscritos from '../components/ModalReporteDeudoresIns
 import ModalDepositoBancario from '../components/ModalDepositoBancario.vue'
 import ModalReciboProvisional from '../components/ModalReciboProvisional.vue'
 import ModalConsultaCancelacionRecibos from '../components/ModalConsultaCancelacionRecibos.vue'
+import ModalCierreCaja from '../components/ModalCierreCaja.vue'
 import UiPagination from '../../../shared/components/UiPagination.vue'
 import * as cajaApi from '../api/cajaApi'
+import type { CierreCajaResumen } from '../api/cajaApi'
 import type {
   AdeudoAlumno,
   AlumnoCaja,
@@ -90,6 +92,7 @@ const mostrarModalCuentas = ref(false)
 const mostrarModalConceptos = ref(false)
 const mostrarModalEmpleados = ref(false)
 const mostrarModalImprimeVerano = ref(false)
+const mostrarModalCierreCaja = ref(false)
 const mostrarModalPolizaIngresos = ref(false)
 const mostrarModalReporteIngresos = ref(false)
 const mostrarModalPolizaIngresoPeriodo = ref(false)
@@ -510,10 +513,14 @@ async function seleccionarEstudiante(est: AlumnoCaja, showNotification = true): 
 
   // Recalcular descuentos de beca en partidas existentes si aplica
   partidas.value.forEach(p => {
-    const itemCat = catalogoConceptos.value.find(c => c.id === p.conceptoId || c.clave === p.conceptoId)
-    if (itemCat && itemCat.aplicaBeca && alumno.value.tieneBeca) {
-      p.descuentoBeca = (itemCat.cuotaBase * alumno.value.porcentajeBeca) / 100
-      p.importeTotal = (itemCat.cuotaBase - p.descuentoBeca) * p.cantidad
+    const itemCat = catalogoConceptos.value.find(c => c.id === p.conceptoId || c.clave === p.conceptoId || c.descripcion === p.descripcion)
+    const descLower = (p.descripcion || '').toLowerCase()
+    const esInscripcionElegible = !descLower.includes('adeudo') && !descLower.includes('descuento') && (descLower.includes('inscripcion') || descLower.includes('inscripción') || descLower.includes('reinscripcion') || descLower.includes('reinscripción'))
+    const pctEntero = Math.round(Number(alumno.value.porcentajeBeca || 0))
+    if (alumno.value.tieneBeca && pctEntero > 0 && (itemCat?.aplicaBeca || esInscripcionElegible)) {
+      const base = itemCat?.cuotaBase ?? p.cuotaUnitario
+      p.descuentoBeca = Math.round((base * pctEntero) / 100)
+      p.importeTotal = Math.max(0, (base - p.descuentoBeca) * p.cantidad)
     }
   })
 
@@ -639,11 +646,14 @@ function agregarConcepto(): void {
   const itemCatalogo = catalogoConceptos.value.find(c => c.id === conceptoSeleccionadoId.value || c.clave === conceptoSeleccionadoId.value)
   if (!itemCatalogo) return
 
-  const descuento = alumno.value.tieneBeca && itemCatalogo.aplicaBeca
-    ? (itemCatalogo.cuotaBase * alumno.value.porcentajeBeca) / 100
+  const descLower = (itemCatalogo.descripcion || '').toLowerCase()
+  const esInscripcionElegible = !descLower.includes('adeudo') && !descLower.includes('descuento') && (descLower.includes('inscripcion') || descLower.includes('inscripción') || descLower.includes('reinscripcion') || descLower.includes('reinscripción'))
+  const pctEntero = Math.round(Number(alumno.value.porcentajeBeca || 0))
+  const descuento = alumno.value.tieneBeca && pctEntero > 0 && (itemCatalogo.aplicaBeca || esInscripcionElegible)
+    ? Math.round((itemCatalogo.cuotaBase * pctEntero) / 100)
     : 0
 
-  const importe = itemCatalogo.cuotaBase - descuento
+  const importe = Math.max(0, Math.round((itemCatalogo.cuotaBase - descuento) * 100) / 100)
 
   partidas.value.push({
     id: `p-${Date.now()}`,
@@ -685,6 +695,51 @@ const granTotal = computed(() =>
 // 6. Historial de Recibos Recientes del Turno
 // ==========================================
 const historialTurno = ref<ReciboCaja[]>([])
+const cierreActual = ref<CierreCajaResumen | null>(null)
+const totalEmitidosGlobal = ref<number | null>(null)
+
+async function recargarTurnoActual(): Promise<void> {
+  try {
+    const cierre = await cajaApi.getCierreActual()
+    cierreActual.value = cierre
+    totalEmitidosGlobal.value = cierre.totalRegistrados
+    if ((!cajeroActual.value || cajeroActual.value === 'Cajero en Turno') && cierre.cajeroNombre && cierre.cajeroNombre !== 'cajero') {
+      cajeroActual.value = cierre.cajeroNombre
+    }
+    historialTurno.value = cierre.recibos.map(r => ({
+      id: r.id,
+      numeroRecibo: r.numeroRecibo,
+      folioAdministrativo: r.folioAdministrativo,
+      fechaOperacion: r.fechaOperacion?.split('T')[0] ?? new Date().toISOString().split('T')[0],
+      alumno: {
+        matricula: r.alumnoMatricula,
+        nombreCompleto: r.alumnoNombre,
+        carrera: '',
+        semestre: 1,
+        turno: 'Matutino',
+        estatus: 'Inscrito',
+        tieneBeca: false,
+        porcentajeBeca: 0,
+      },
+      detalles: [],
+      metodoPago: r.metodoPago as MetodoPago,
+      subtotal: r.total,
+      descuentoTotal: 0,
+      total: r.total,
+      estado: r.estado as EstadoRecibo,
+      cajeroNombre: cierre.cajeroNombre,
+      cajaNumero: cajaNumero.value,
+    }))
+    paginaTurno.value = 1
+  } catch {
+    // Mantiene el estado local si no hay conexión
+  }
+}
+
+async function onCajaCerrada(): Promise<void> {
+  await recargarTurnoActual()
+  toastRef.value?.success('Corte de caja registrado. El turno actual inició nuevamente en $0.00.', 3000)
+}
 
 // Paginación del panel lateral de Turno Actual (4 por página)
 const paginaTurno = ref(1)
@@ -744,10 +799,7 @@ async function confirmarCancelacion(): Promise<void> {
   mostrarModalCancelar.value = false
 
   try {
-    const recientes = await cajaApi.getRecibosRecientes(15)
-    if (recientes && recientes.length > 0) {
-      historialTurno.value = recientes
-    }
+    await recargarTurnoActual()
   } catch {
     if (rec) {
       rec.estado = 'CANCELADO'
@@ -760,19 +812,7 @@ async function confirmarCancelacion(): Promise<void> {
 }
 
 async function onReciboCancelado(payload: { id: string; numeroRecibo: number; motivo: string }): Promise<void> {
-  try {
-    const recientes = await cajaApi.getRecibosRecientes(15)
-    if (recientes && recientes.length > 0) {
-      historialTurno.value = recientes
-    }
-  } catch {
-    const rec = historialTurno.value.find(r => r.id === payload.id || Number(r.numeroRecibo) === Number(payload.numeroRecibo))
-    if (rec) {
-      rec.estado = 'CANCELADO'
-      rec.motivoCancelacion = payload.motivo
-      rec.fechaCancelacion = new Date().toISOString()
-    }
-  }
+  await recargarTurnoActual()
   if (Number(numeroRecibo.value) === Number(payload.numeroRecibo)) {
     estadoRecibo.value = 'CANCELADO'
   }
@@ -913,6 +953,7 @@ async function registrarCobro(): Promise<void> {
     const nuevoRecibo = await cajaApi.crearRecibo(payload)
 
     historialTurno.value.unshift(nuevoRecibo)
+    await recargarTurnoActual()
     isGuardandoCobro.value = false
 
     toastRef.value?.success(`Recibo #${nuevoRecibo.numeroRecibo} registrado con éxito ($${nuevoRecibo.total.toFixed(2)})`, 2000)
@@ -998,12 +1039,14 @@ onMounted(async () => {
   try {
     const user = await me()
     if (user) {
-      cajeroActual.value = user.name || user.username
+      cajeroActual.value = user.name || user.username || user.email || ''
       turnoActual.value = (user.role as string) === 'Cajero' ? 'Matutino' : user.role
       cajaNumero.value = '01'
     }
   } catch {
-    cajeroActual.value = 'Cajero Turno Matutino'
+    if (!cajeroActual.value || cajeroActual.value === 'Cajero en Turno') {
+      cajeroActual.value = ''
+    }
     turnoActual.value = 'Matutino'
     cajaNumero.value = '01'
   }
@@ -1039,14 +1082,16 @@ onMounted(async () => {
     // Mantiene los conceptos base
   }
 
-  // 4. Cargar Historial Reciente de la Sesión
+  // 4. Cargar Historial Reciente de la Sesión Actual (Turno en 0 al iniciar sesión)
   isCargandoHistorial.value = true
   try {
-    const recibos = await cajaApi.getRecibosRecientes(15)
-    if (recibos && recibos.length > 0) {
-      historialTurno.value = recibos
-      // Precargar último consecutivo
-      numeroRecibo.value = recibos[0].numeroRecibo + 1
+    const [recientes] = await Promise.all([
+      cajaApi.getRecibosRecientes(1).catch(() => []),
+      recargarTurnoActual(),
+    ])
+    if (recientes && recientes.length > 0) {
+      // Precargar último consecutivo global
+      numeroRecibo.value = recientes[0].numeroRecibo + 1
       folioAdministrativo.value = `FOL-2026-09-${numeroRecibo.value}`
     } else {
       numeroRecibo.value = 128450
@@ -1481,7 +1526,7 @@ onMounted(async () => {
               <div class="estatus-badge-container">
                 <UiBadge tone="success">{{ alumno.estatus }}</UiBadge>
                 <UiBadge v-if="alumno.tieneBeca" tone="purple">
-                  Beca {{ alumno.porcentajeBeca }}%
+                  Beca {{ Math.round(Number(alumno.porcentajeBeca || 0)) }}%
                 </UiBadge>
               </div>
             </div>
@@ -1880,13 +1925,21 @@ onMounted(async () => {
         <UiCard title="Turno Actual" description="Recibos emitidos en la sesión">
           <div class="shift-summary-badges">
             <div class="summary-chip">
-              <span class="chip-number">{{ historialTurno.length }}</span>
-              <span class="chip-label">Emitidos</span>
+              <span class="chip-number">{{ cierreActual?.totalRegistrados ?? historialTurno.filter(r => r.estado === 'REGISTRADO').length }}</span>
+              <span class="chip-label">Pagados</span>
             </div>
             <div class="summary-chip highlight">
-              <span class="chip-number">${{ historialTurno.filter(r => r.estado === 'REGISTRADO').reduce((a, b) => a + b.total, 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }}</span>
+              <span class="chip-number">${{ (cierreActual?.totalCorte ?? historialTurno.filter(r => r.estado === 'REGISTRADO').reduce((a, b) => a + b.total, 0)).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }}</span>
               <span class="chip-label">Corte Caja</span>
             </div>
+          </div>
+
+          <div
+            style="margin-top:8px;margin-bottom:10px;padding:8px 10px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#991b1b;"
+            title="Los recibos cancelados no se suman al Corte de Caja"
+          >
+            <span><strong>Cancelados</strong> (no sumados): {{ cierreActual?.totalCancelados ?? historialTurno.filter(r => r.estado === 'CANCELADO').length }}</span>
+            <strong>${{ (cierreActual?.montoCancelado ?? historialTurno.filter(r => r.estado === 'CANCELADO').reduce((a, b) => a + b.total, 0)).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }}</strong>
           </div>
 
           <div class="recent-receipts-list">
@@ -1946,6 +1999,16 @@ onMounted(async () => {
                 :pageSize="itemsPorPaginaTurno"
                 :compact="true"
               />
+            </div>
+
+            <div style="margin-top:12px;padding-top:12px;border-top:1px solid #e2e8f0;">
+              <UiButton
+                variant="primary"
+                style="width:100%;justify-content:center;"
+                @click="mostrarModalCierreCaja = true"
+              >
+                Hacer Corte de Caja
+              </UiButton>
             </div>
           </div>
         </UiCard>
@@ -2087,6 +2150,13 @@ onMounted(async () => {
     <ModalImprimeVerano
       v-if="mostrarModalImprimeVerano"
       @close="mostrarModalImprimeVerano = false"
+    />
+
+    <ModalCierreCaja
+      v-if="mostrarModalCierreCaja"
+      :initial-summary="cierreActual"
+      @close="mostrarModalCierreCaja = false"
+      @closed="onCajaCerrada"
     />
 
     <ModalPolizaIngresos

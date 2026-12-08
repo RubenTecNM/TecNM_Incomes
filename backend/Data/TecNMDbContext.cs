@@ -18,6 +18,7 @@ public sealed class TecNMDbContext(DbContextOptions<TecNMDbContext> options) : D
     public DbSet<Recibo> Recibos => Set<Recibo>();
     public DbSet<DetalleRecibo> DetallesRecibo => Set<DetalleRecibo>();
     public DbSet<MovimientoPago> MovimientosPago => Set<MovimientoPago>();
+    public DbSet<SesionCaja> SesionesCaja => Set<SesionCaja>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -272,5 +273,21 @@ public sealed class TecNMDbContext(DbContextOptions<TecNMDbContext> options) : D
         paymentMovement.Property(m => m.Monto).HasColumnName("monto").HasPrecision(12, 4).IsRequired();
         paymentMovement.Property(m => m.FechaMovimiento).HasColumnName("fecha_movimiento").HasDefaultValueSql("CURRENT_TIMESTAMP");
         paymentMovement.Property(m => m.CajeroUsuario).HasColumnName("cajero_usuario").HasMaxLength(64).IsRequired();
+
+        // 14. Cashier Sessions (Cierre de Caja) Mapping -> cashier_sessions table
+        var cashierSession = modelBuilder.Entity<SesionCaja>();
+        cashierSession.ToTable("cashier_sessions");
+        cashierSession.HasKey(s => s.SessionId).HasName("pk_cashier_sessions");
+        cashierSession.Property(s => s.SessionId).HasColumnName("session_id").HasDefaultValueSql("gen_random_uuid()");
+        cashierSession.Property(s => s.CashierUsername).HasColumnName("cashier_username").HasMaxLength(64).IsRequired();
+        cashierSession.Property(s => s.CashierName).HasColumnName("cashier_name").HasMaxLength(160).IsRequired();
+        cashierSession.Property(s => s.OpenedAt).HasColumnName("opened_at").HasDefaultValueSql("CURRENT_TIMESTAMP");
+        cashierSession.Property(s => s.InitialCash).HasColumnName("initial_cash").HasPrecision(12, 4).HasDefaultValue(0m);
+        cashierSession.Property(s => s.ClosedAt).HasColumnName("closed_at");
+        cashierSession.Property(s => s.SystemTotal).HasColumnName("system_total").HasPrecision(12, 4).HasDefaultValue(0m);
+        cashierSession.Property(s => s.CountedTotal).HasColumnName("counted_total").HasPrecision(12, 4);
+        cashierSession.Property(s => s.Difference).HasColumnName("difference").HasPrecision(12, 4).HasDefaultValue(0m);
+        cashierSession.Property(s => s.Status).HasColumnName("status").HasMaxLength(20).HasDefaultValue("OPEN");
+        cashierSession.Property(s => s.Notes).HasColumnName("notes");
     }
 }

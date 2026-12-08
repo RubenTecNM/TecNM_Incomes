@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using Microsoft.AspNetCore.Mvc;
 
 namespace TecNM.Api.Modules.Cashier;
@@ -38,6 +39,45 @@ public sealed class CajaController(CajaService cajaService) : ControllerBase
     {
         var corte = await cajaService.GetCorteDiarioAsync(fecha, null, cancellationToken);
         return Ok(corte);
+    }
+
+    [HttpGet("cierre/actual")]
+    public async Task<ActionResult<CierreCajaResponseDTO>> GetCierreActual(CancellationToken cancellationToken)
+    {
+        var (usuario, nombre) = ResolveCurrentUser();
+        var cierre = await cajaService.GetCierreActualAsync(usuario, nombre, cancellationToken);
+        return Ok(cierre);
+    }
+
+    [HttpPost("cierre")]
+    public async Task<ActionResult<CierreCajaResponseDTO>> RealizarCierreCaja(
+        [FromBody] RealizarCierreCajaRequest? request,
+        CancellationToken cancellationToken)
+    {
+        var (usuario, nombre) = ResolveCurrentUser();
+        var cierre = await cajaService.RealizarCierreCajaAsync(usuario, nombre, request, cancellationToken);
+        return Ok(cierre);
+    }
+
+    [HttpPost("cierre/cerrar-sesion")]
+    public async Task<IActionResult> CerrarSesionCaja(CancellationToken cancellationToken)
+    {
+        var (usuario, nombre) = ResolveCurrentUser();
+        await cajaService.CerrarSesionActivaPorLogoutAsync(usuario, nombre, cancellationToken);
+        return NoContent();
+    }
+
+    private (string Usuario, string Nombre) ResolveCurrentUser()
+    {
+        var usuario = User.FindFirstValue(ClaimTypes.NameIdentifier)
+            ?? User.FindFirstValue("username")
+            ?? User.Identity?.Name
+            ?? "cajero";
+        var nombre = User.FindFirstValue("name")
+            ?? User.FindFirstValue(ClaimTypes.GivenName)
+            ?? User.Identity?.Name
+            ?? usuario;
+        return (usuario, nombre);
     }
 
     // =========================================================================
