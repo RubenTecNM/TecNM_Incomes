@@ -1,6 +1,8 @@
 using System.Globalization;
+using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using TecNM.Api.Modules.Cashier;
 
 namespace TecNM.Api.Modules.Auth;
 
@@ -12,7 +14,8 @@ namespace TecNM.Api.Modules.Auth;
 [Route("api/auth")]
 public sealed class AuthController(
     AuthService authService,
-    LoginControlSettings loginControlSettings) : ControllerBase
+    LoginControlSettings loginControlSettings,
+    CajaService cajaService) : ControllerBase
 {
     /// <summary>
     /// Returns public federated login configuration for the frontend router.
@@ -120,8 +123,19 @@ public sealed class AuthController(
 
     [AllowAnonymous]
     [HttpPost("logout")]
-    public IActionResult Logout()
+    public async Task<IActionResult> Logout(CancellationToken cancellationToken)
     {
+        var usuario = User.FindFirstValue(ClaimTypes.NameIdentifier)
+            ?? User.FindFirstValue("username")
+            ?? User.Identity?.Name;
+        var nombre = User.FindFirstValue("name")
+            ?? User.FindFirstValue(ClaimTypes.GivenName)
+            ?? User.Identity?.Name;
+        if (!string.IsNullOrWhiteSpace(usuario))
+        {
+            await cajaService.CerrarSesionActivaPorLogoutAsync(usuario, nombre, cancellationToken);
+        }
+
         Response.Cookies.Delete("auth_token", CreateDeleteCookieOptions(httpOnly: true));
         Response.Cookies.Delete("session_exp", CreateDeleteCookieOptions(httpOnly: false));
         return NoContent();

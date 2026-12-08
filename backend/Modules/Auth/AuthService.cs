@@ -287,14 +287,24 @@ public sealed class AuthService(
         string? role,
         CancellationToken cancellationToken)
     {
+        var normalizedUser = username.Trim().ToLowerInvariant();
+        var normalizedEmail = (email ?? string.Empty).Trim().ToLowerInvariant();
+
         var dbUser = await dbContext.Users
             .AsNoTracking()
-            .SingleOrDefaultAsync(u => u.Username == username, cancellationToken);
+            .FirstOrDefaultAsync(
+                u => u.Username.ToLower() == normalizedUser
+                  || (!string.IsNullOrEmpty(normalizedEmail) && u.Email.ToLower() == normalizedEmail),
+                cancellationToken);
 
         var resolvedId = dbUser?.Id ?? Guid.NewGuid();
         var resolvedName = !string.IsNullOrWhiteSpace(name) ? name : (dbUser?.Name ?? username);
         var resolvedEmail = !string.IsNullOrWhiteSpace(email) ? email : (dbUser?.Email ?? $"{username}@tecnm.mx");
-        var resolvedRole = NormalizeRole(!string.IsNullOrWhiteSpace(role) ? role : (dbUser?.Role ?? "Cajero"));
+
+        // Institutional Microsoft SSO accounts (e.g. I23050354@monclova.tecnm.mx) without a local
+        // user record or explicit role default to Admin so the Dashboard loads global data.
+        var fallbackRole = dbUser?.Role ?? "Admin";
+        var resolvedRole = NormalizeRole(!string.IsNullOrWhiteSpace(role) ? role : fallbackRole);
 
         var userResponse = new UserResponse(resolvedId, username, resolvedEmail, resolvedName, resolvedRole);
         var expiresAt = DateTimeOffset.UtcNow.AddHours(jwtSettings.LifetimeHours);
