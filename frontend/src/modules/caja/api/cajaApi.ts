@@ -404,6 +404,29 @@ export async function realizarCierreCaja(payload?: {
   return data
 }
 
+export interface CierreCajaHistorialItem {
+  id: string
+  sessionId?: string | null
+  cajeroUsuario: string
+  cajeroNombre: string
+  fechaCorte: string
+  horaCorte: string
+  totalRegistrados: number
+  totalCancelados: number
+  montoEfectivo: number
+  montoBanco: number
+  totalCorte: number
+  montoCancelado: number
+  observaciones?: string | null
+}
+
+export async function getHistorialCierres(limit = 10): Promise<CierreCajaHistorialItem[]> {
+  const { data } = await http.get<CierreCajaHistorialItem[]>('/caja/cierre/historial', {
+    params: { limit },
+  })
+  return data
+}
+
 export async function getReporteDetallado(params?: {
   inicio?: string
   fin?: string

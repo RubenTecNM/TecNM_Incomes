@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import * as cajaApi from '../api/cajaApi'
-import type { CierreCajaResumen } from '../api/cajaApi'
+import type { CierreCajaHistorialItem, CierreCajaResumen } from '../api/cajaApi'
 
 const props = defineProps<{
   initialSummary?: CierreCajaResumen | null
@@ -13,6 +13,7 @@ const emit = defineEmits<{
 }>()
 
 const cierre = ref<CierreCajaResumen | null>(props.initialSummary ?? null)
+const historialCierres = ref<CierreCajaHistorialItem[]>([])
 const isCargando = ref(false)
 const isConfirmando = ref(false)
 const observaciones = ref('')
@@ -44,15 +45,29 @@ function formatMoney(val: number): string {
   })
 }
 
-async function cargarResumen(): Promise<void> {
-  isCargando.value = true
+async function cargarHistorial(): Promise<void> {
+  try {
+    historialCierres.value = await cajaApi.getHistorialCierres(10)
+  } catch {
+    historialCierres.value = []
+  }
+}
+
+async function cargarResumen(silent = false): Promise<void> {
+  if (!silent) {
+    isCargando.value = true
+  }
   errorMsg.value = ''
   try {
     cierre.value = await cajaApi.getCierreActual()
   } catch (err: any) {
-    errorMsg.value = err?.response?.data?.message || 'No se pudo cargar el resumen de cierre de caja.'
+    if (!cierre.value) {
+      errorMsg.value = err?.response?.data?.message || 'No se pudo cargar el resumen de cierre de caja.'
+    }
   } finally {
-    isCargando.value = false
+    if (!silent) {
+      isCargando.value = false
+    }
   }
 }
 
@@ -66,12 +81,19 @@ async function confirmarCierre(): Promise<void> {
       observaciones: observaciones.value.trim() || undefined,
     })
     cierre.value = cerrado
+    await cargarHistorial()
     emit('closed', cerrado)
   } catch (err: any) {
     errorMsg.value = err?.response?.data?.message || 'Error al registrar el cierre de caja.'
   } finally {
     isConfirmando.value = false
   }
+}
+
+function formatFechaHoraCierre(iso: string): string {
+  const dt = new Date(iso)
+  if (Number.isNaN(dt.getTime())) return iso
+  return `${dt.toLocaleDateString('es-MX', { year: 'numeric', month: '2-digit', day: '2-digit' })} ${dt.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })}`
 }
 
 function exportarCSV(): void {
@@ -218,9 +240,8 @@ function exportarPDF(): void {
 }
 
 onMounted(() => {
-  if (!cierre.value) {
-    void cargarResumen()
-  }
+  void cargarResumen(Boolean(cierre.value))
+  void cargarHistorial()
 })
 </script>
 
@@ -368,7 +389,36 @@ onMounted(() => {
         </div>
 
         <div v-if="yaCerrado" class="cierre-success-banner">
-          Cierre de caja registrado correctamente. El turno actual quedó reiniciado en $0.00 para los próximos cobros.
+          Cierre de caja registrado correctamente en PostgreSQL. El turno actual quedó reiniciado en $0.00 para los próximos cobros.
+        </div>
+
+        <div class="cierre-section">
+          <h3>Historial de Cortes Guardados ({{ historialCierres.length }})</h3>
+          <div class="cierre-table-wrap">
+            <table class="cierre-table">
+              <thead>
+                <tr>
+                  <th>Cajero</th>
+                  <th>Fecha y Hora</th>
+                  <th class="col-center">Pagados</th>
+                  <th class="col-center">Cancelados</th>
+                  <th class="col-right">Total Corte</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-if="historialCierres.length === 0">
+                  <td colspan="5" class="empty-cell">Aún no se ha registrado ningún corte de caja en la base de datos.</td>
+                </tr>
+                <tr v-for="h in historialCierres" :key="h.id">
+                  <td><strong>{{ h.cajeroNombre }}</strong></td>
+                  <td>{{ formatFechaHoraCierre(h.horaCorte) }}</td>
+                  <td class="col-center">{{ h.totalRegistrados }}</td>
+                  <td class="col-center">{{ h.totalCancelados }}</td>
+                  <td class="col-right"><strong>${{ formatMoney(h.totalCorte) }}</strong></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
 

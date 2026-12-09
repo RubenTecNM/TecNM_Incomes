@@ -60,21 +60,41 @@ public sealed class CajaController(CajaService cajaService) : ControllerBase
     }
 
     [HttpPost("cierre/cerrar-sesion")]
-    public async Task<IActionResult> CerrarSesionCaja(CancellationToken cancellationToken)
+    public IActionResult CerrarSesionCaja()
     {
-        var (usuario, nombre) = ResolveCurrentUser();
-        await cajaService.CerrarSesionActivaPorLogoutAsync(usuario, nombre, cancellationToken);
+        // Preservar los recibos del turno actual al cerrar sesión;
+        // el corte de caja solo se ejecuta al confirmar POST /api/caja/cierre.
         return NoContent();
+    }
+
+    [HttpGet("cierre/historial")]
+    public async Task<ActionResult<IReadOnlyList<CierreCajaHistorialItemDTO>>> GetHistorialCierres(
+        [FromQuery] int limit = 20,
+        CancellationToken cancellationToken = default)
+    {
+        var (usuario, _) = ResolveCurrentUser();
+        var role = User.FindFirstValue("role") ?? User.FindFirstValue(ClaimTypes.Role) ?? string.Empty;
+        var canSeeAll = string.Equals(role, "Admin", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(role, "Auditor", StringComparison.OrdinalIgnoreCase);
+
+        var historial = await cajaService.GetHistorialCierresAsync(
+            limit,
+            canSeeAll ? null : usuario,
+            cancellationToken);
+        return Ok(historial);
     }
 
     private (string Usuario, string Nombre) ResolveCurrentUser()
     {
-        var usuario = User.FindFirstValue(ClaimTypes.NameIdentifier)
-            ?? User.FindFirstValue("username")
+        var usuario = User.FindFirstValue("username")
+            ?? User.FindFirstValue(ClaimTypes.Email)
+            ?? User.FindFirstValue("email")
             ?? User.Identity?.Name
+            ?? User.FindFirstValue(ClaimTypes.NameIdentifier)
             ?? "cajero";
-        var nombre = User.FindFirstValue("name")
+        var nombre = User.FindFirstValue("fullName")
             ?? User.FindFirstValue(ClaimTypes.GivenName)
+            ?? User.FindFirstValue("name")
             ?? User.Identity?.Name
             ?? usuario;
         return (usuario, nombre);

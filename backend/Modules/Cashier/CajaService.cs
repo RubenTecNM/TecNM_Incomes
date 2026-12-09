@@ -1,3 +1,4 @@
+using System.Data;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using TecNM.Api.Core.Entities;
@@ -196,14 +197,7 @@ public sealed class CajaService(TecNMDbContext dbContext)
         };
     }
 
-    private async Task EnsureCierreTableAndInsertAsync(
-        Guid sessionId,
-        string cajeroUsuario,
-        string cajeroNombre,
-        DateTimeOffset horaCorte,
-        CierreCajaResponseDTO resumen,
-        string? observaciones,
-        CancellationToken cancellationToken)
+    private async Task EnsureCierreTableExistsAsync(CancellationToken cancellationToken)
     {
         const string createSql = """
             CREATE TABLE IF NOT EXISTS cierres_caja (
@@ -226,6 +220,18 @@ public sealed class CajaService(TecNMDbContext dbContext)
             );
             """;
         await dbContext.Database.ExecuteSqlRawAsync(createSql, cancellationToken);
+    }
+
+    private async Task EnsureCierreTableAndInsertAsync(
+        Guid sessionId,
+        string cajeroUsuario,
+        string cajeroNombre,
+        DateTimeOffset horaCorte,
+        CierreCajaResponseDTO resumen,
+        string? observaciones,
+        CancellationToken cancellationToken)
+    {
+        await EnsureCierreTableExistsAsync(cancellationToken);
 
         var conceptosJson = JsonSerializer.Serialize(resumen.Conceptos);
         var recibosJson = JsonSerializer.Serialize(resumen.Recibos);
@@ -249,40 +255,98 @@ public sealed class CajaService(TecNMDbContext dbContext)
             cancellationToken);
     }
 
-    public async Task CerrarSesionActivaPorLogoutAsync(
-        string? usuario,
-        string? nombreCompleto,
+    public async Task<IReadOnlyList<CierreCajaHistorialItemDTO>> GetHistorialCierresAsync(
+        int limit,
+        string? cajeroUsuario,
         CancellationToken cancellationToken)
     {
-        var userKey = string.IsNullOrWhiteSpace(usuario) ? "cajero" : usuario.Trim();
-        var displayName = string.IsNullOrWhiteSpace(nombreCompleto) ? userKey : nombreCompleto.Trim();
-        var marker = $"[USER:{userKey}]";
+        await EnsureCierreTableExistsAsync(cancellationToken);
 
-        var openSessions = await dbContext.SesionesCaja
-            .Where(s => s.Status == "OPEN" &&
-                        (s.CashierUsername == userKey ||
-                         s.CashierName == displayName ||
-                         (s.Notes != null && s.Notes.Contains(marker))))
-            .ToListAsync(cancellationToken);
-
-        if (openSessions.Count == 0)
+        var safeLimit = Math.Clamp(limit, 1, 100);
+        var filterUser = string.IsNullOrWhiteSpace(cajeroUsuario) ? null : cajeroUsuario.Trim().ToLowerInvariant();
+        var items = new List<CierreCajaHistorialItemDTO>();
+        var connection = dbContext.Database.GetDbConnection();
+        var shouldClose = connection.State != ConnectionState.Open;
+        if (shouldClose)
         {
-            return;
+            await connection.OpenAsync(cancellationToken);
         }
 
-        var now = DateTimeOffset.UtcNow;
-        foreach (var session in openSessions)
+        try
         {
-            var resumen = await BuildCierreDTOAsync(session, userKey, displayName, cancellationToken);
-            session.Status = "CLOSED";
-            session.ClosedAt = now;
-            session.SystemTotal = resumen.TotalCorte;
-            session.CountedTotal ??= resumen.TotalCorte;
-            session.Difference = (session.CountedTotal ?? resumen.TotalCorte) - resumen.TotalCorte;
-            session.Notes = $"{marker} Cierre automático por fin de sesión";
+            await using var cmd = connection.CreateCommand();
+            if (filterUser is not null)
+            {
+                var p = cmd.CreateParameter();
+                p.ParameterName = "@cajero";
+                p.Value = filterUser;
+                cmd.Parameters.Add(p);
+                cmd.CommandText = $"""
+                    SELECT id, session_id, cajero_usuario, cajero_nombre, fecha_corte, hora_corte,
+                           total_recibos_registrados, total_recibos_cancelados,
+                           monto_efectivo, monto_banco, monto_total_corte, monto_cancelado, observaciones
+                    FROM cierres_caja
+                    WHERE LOWER(cajero_usuario) = @cajero
+                    ORDER BY hora_corte DESC
+                    LIMIT {safeLimit};
+                    """;
+            }
+            else
+            {
+                cmd.CommandText = $"""
+                    SELECT id, session_id, cajero_usuario, cajero_nombre, fecha_corte, hora_corte,
+                           total_recibos_registrados, total_recibos_cancelados,
+                           monto_efectivo, monto_banco, monto_total_corte, monto_cancelado, observaciones
+                    FROM cierres_caja
+                    ORDER BY hora_corte DESC
+                    LIMIT {safeLimit};
+                    """;
+            }
+
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                var rawFecha = reader.GetValue(4);
+                var fechaCorte = rawFecha switch
+                {
+                    DateOnly d => d,
+                    DateTime dt => DateOnly.FromDateTime(dt),
+                    _ => DateOnly.FromDateTime(DateTime.UtcNow)
+                };
+
+                var rawHora = reader.GetValue(5);
+                var horaCorte = rawHora switch
+                {
+                    DateTimeOffset dto => dto,
+                    DateTime dt => new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc)),
+                    _ => DateTimeOffset.UtcNow
+                };
+
+                items.Add(new CierreCajaHistorialItemDTO(
+                    Id: reader.GetGuid(0),
+                    SessionId: reader.IsDBNull(1) ? null : reader.GetGuid(1),
+                    CajeroUsuario: reader.GetString(2),
+                    CajeroNombre: reader.GetString(3),
+                    FechaCorte: fechaCorte,
+                    HoraCorte: horaCorte,
+                    TotalRegistrados: reader.GetInt32(6),
+                    TotalCancelados: reader.GetInt32(7),
+                    MontoEfectivo: reader.GetDecimal(8),
+                    MontoBanco: reader.GetDecimal(9),
+                    TotalCorte: reader.GetDecimal(10),
+                    MontoCancelado: reader.GetDecimal(11),
+                    Observaciones: reader.IsDBNull(12) ? null : reader.GetString(12)));
+            }
+        }
+        finally
+        {
+            if (shouldClose)
+            {
+                await connection.CloseAsync();
+            }
         }
 
-        await dbContext.SaveChangesAsync(cancellationToken);
+        return items;
     }
 
     private async Task<SesionCaja> GetOrOpenSessionAsync(
@@ -290,12 +354,17 @@ public sealed class CajaService(TecNMDbContext dbContext)
         string displayName,
         CancellationToken cancellationToken)
     {
+        var userKeyLower = userKey.Trim().ToLowerInvariant();
+        var displayNameLower = displayName.Trim().ToLowerInvariant();
         var marker = $"[USER:{userKey}]";
+        var markerLower = $"[user:{userKeyLower}]";
+
         var existing = await dbContext.SesionesCaja
             .Where(s => s.Status == "OPEN" &&
-                        (s.CashierUsername == userKey ||
-                         s.CashierName == displayName ||
-                         (s.Notes != null && s.Notes.Contains(marker))))
+                        ((s.Notes != null && s.Notes.ToLower().Contains(markerLower)) ||
+                         ((s.Notes == null || !s.Notes.ToLower().Contains("[user:")) &&
+                          (s.CashierUsername.ToLower() == userKeyLower ||
+                           s.CashierName.ToLower() == displayNameLower))))
             .OrderByDescending(s => s.OpenedAt)
             .FirstOrDefaultAsync(cancellationToken);
 
@@ -304,8 +373,23 @@ public sealed class CajaService(TecNMDbContext dbContext)
             return existing;
         }
 
+        var lastClosedAt = await dbContext.SesionesCaja
+            .Where(s => s.Status == "CLOSED" &&
+                        s.ClosedAt != null &&
+                        ((s.Notes != null && s.Notes.ToLower().Contains(markerLower)) ||
+                         ((s.Notes == null || !s.Notes.ToLower().Contains("[user:")) &&
+                          (s.CashierUsername.ToLower() == userKeyLower ||
+                           s.CashierName.ToLower() == displayNameLower))))
+            .OrderByDescending(s => s.ClosedAt)
+            .Select(s => s.ClosedAt)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        var openedAt = lastClosedAt.HasValue
+            ? lastClosedAt.Value.AddMilliseconds(1)
+            : DateTimeOffset.UtcNow;
+
         var fkUsername = await dbContext.Users
-            .Where(u => u.Username == userKey || u.Email == userKey)
+            .Where(u => u.Username.ToLower() == userKeyLower || u.Email.ToLower() == userKeyLower)
             .Select(u => u.Username)
             .FirstOrDefaultAsync(cancellationToken)
             ?? await dbContext.Users
@@ -318,7 +402,7 @@ public sealed class CajaService(TecNMDbContext dbContext)
             SessionId = Guid.NewGuid(),
             CashierUsername = fkUsername,
             CashierName = displayName,
-            OpenedAt = DateTimeOffset.UtcNow,
+            OpenedAt = openedAt,
             InitialCash = 0m,
             SystemTotal = 0m,
             Difference = 0m,
@@ -337,10 +421,15 @@ public sealed class CajaService(TecNMDbContext dbContext)
         string displayName,
         CancellationToken cancellationToken)
     {
+        var userKeyLower = userKey.Trim().ToLowerInvariant();
+        var displayNameLower = displayName.Trim().ToLowerInvariant();
+
         var receipts = await dbContext.Recibos
             .AsNoTracking()
             .Include(r => r.Detalles)
-            .Where(r => r.FechaOperacion >= session.OpenedAt)
+            .Where(r => r.FechaOperacion >= session.OpenedAt &&
+                        (r.CajeroUsuario.ToLower() == userKeyLower ||
+                         r.CajeroNombre.ToLower() == displayNameLower))
             .OrderByDescending(r => r.NumeroRecibo)
             .ToListAsync(cancellationToken);
 

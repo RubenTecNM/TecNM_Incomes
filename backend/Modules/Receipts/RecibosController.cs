@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using Microsoft.AspNetCore.Mvc;
 
 namespace TecNM.Api.Modules.Receipts;
@@ -281,12 +282,19 @@ public sealed class RecibosController(RecibosService recibosService) : Controlle
 
     private (string usuario, string nombre) GetCashierSession()
     {
-        var usuario = User.FindFirst("name")?.Value
+        var usuario = User.FindFirst("username")?.Value
+            ?? User.FindFirst(ClaimTypes.Email)?.Value
+            ?? User.FindFirst("email")?.Value
+            ?? User.FindFirst("name")?.Value
             ?? User.Identity?.Name
-            ?? "cajero1";
+            ?? User.FindFirst(ClaimTypes.NameIdentifier)?.Value
+            ?? "cajero";
 
         var nombre = User.FindFirst("fullName")?.Value
-            ?? "Cajero Turno Matutino";
+            ?? User.FindFirst(ClaimTypes.GivenName)?.Value
+            ?? User.FindFirst("name")?.Value
+            ?? User.Identity?.Name
+            ?? usuario;
 
         return (usuario, nombre);
     }

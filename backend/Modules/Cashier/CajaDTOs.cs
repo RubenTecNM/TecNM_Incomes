@@ -264,3 +264,18 @@ public sealed record CierreCajaResponseDTO(
 public sealed record RealizarCierreCajaRequest(
     decimal? MontoContado = null,
     string? Observaciones = null);
+
+public sealed record CierreCajaHistorialItemDTO(
+    Guid Id,
+    Guid? SessionId,
+    string CajeroUsuario,
+    string CajeroNombre,
+    DateOnly FechaCorte,
+    DateTimeOffset HoraCorte,
+    int TotalRegistrados,
+    int TotalCancelados,
+    decimal MontoEfectivo,
+    decimal MontoBanco,
+    decimal TotalCorte,
+    decimal MontoCancelado,
+    string? Observaciones);

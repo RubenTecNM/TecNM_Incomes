@@ -1,8 +1,6 @@
 using System.Globalization;
-using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using TecNM.Api.Modules.Cashier;
 
 namespace TecNM.Api.Modules.Auth;
 
@@ -14,8 +12,7 @@ namespace TecNM.Api.Modules.Auth;
 [Route("api/auth")]
 public sealed class AuthController(
     AuthService authService,
-    LoginControlSettings loginControlSettings,
-    CajaService cajaService) : ControllerBase
+    LoginControlSettings loginControlSettings) : ControllerBase
 {
     /// <summary>
     /// Returns public federated login configuration for the frontend router.
@@ -123,19 +120,10 @@ public sealed class AuthController(
 
     [AllowAnonymous]
     [HttpPost("logout")]
-    public async Task<IActionResult> Logout(CancellationToken cancellationToken)
+    public IActionResult Logout()
     {
-        var usuario = User.FindFirstValue(ClaimTypes.NameIdentifier)
-            ?? User.FindFirstValue("username")
-            ?? User.Identity?.Name;
-        var nombre = User.FindFirstValue("name")
-            ?? User.FindFirstValue(ClaimTypes.GivenName)
-            ?? User.Identity?.Name;
-        if (!string.IsNullOrWhiteSpace(usuario))
-        {
-            await cajaService.CerrarSesionActivaPorLogoutAsync(usuario, nombre, cancellationToken);
-        }
-
+        // Cerrar sesión del portal NO cierra el corte de caja: los recibos permanecen
+        // hasta que el cajero confirme explícitamente "Hacer Corte de Caja".
         Response.Cookies.Delete("auth_token", CreateDeleteCookieOptions(httpOnly: true));
         Response.Cookies.Delete("session_exp", CreateDeleteCookieOptions(httpOnly: false));
         return NoContent();
